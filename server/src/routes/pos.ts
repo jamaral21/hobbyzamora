@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { prisma } from '../index.js';
 import { getPresaleUnavailableReason, getRequestedPresaleQuantity } from '../lib/presaleUtils.js';
 import { calculateProductPricing } from '../lib/productPricing.js';
+import { isGetnetC2CConfigured } from '../lib/getnetC2CConfig.js';
 import { authenticate, requireRole, AuthRequest } from '../middleware/auth.js';
 
 const parseImages = (images: string): string[] => {
@@ -42,6 +43,13 @@ const GETNET_C2C_BRANCH_ID = Number(process.env.GETNET_C2C_BRANCH_ID || '0');
 const GETNET_C2C_SERIAL_NUMBER = process.env.GETNET_C2C_SERIAL_NUMBER || '';
 const GETNET_C2C_WEBHOOK = process.env.GETNET_C2C_WEBHOOK || '';
 const GETNET_C2C_EMPLOYEE_ID = Number(process.env.GETNET_C2C_EMPLOYEE_ID || '1');
+const GETNET_C2C_CONFIG = {
+  clientId: GETNET_C2C_CLIENT_ID,
+  clientSecret: GETNET_C2C_CLIENT_SECRET,
+  terminalId: GETNET_C2C_TERMINAL_ID,
+  branchId: GETNET_C2C_BRANCH_ID,
+  serialNumber: GETNET_C2C_SERIAL_NUMBER,
+};
 
 type GetnetPosCommandResult = {
   raw: any;
@@ -49,16 +57,6 @@ type GetnetPosCommandResult = {
 };
 
 let getnetC2CTokenCache: { token: string; expiresAt: number } | null = null;
-
-function isGetnetC2CConfigured(): boolean {
-  return Boolean(
-    GETNET_C2C_CLIENT_ID
-    && GETNET_C2C_CLIENT_SECRET
-    && GETNET_C2C_TERMINAL_ID
-    && GETNET_C2C_BRANCH_ID > 0
-    && GETNET_C2C_SERIAL_NUMBER
-  );
-}
 
 function extractGetnetToken(payload: any): string {
   const candidates = [
@@ -382,6 +380,13 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
       return res.status(400).json({ error: 'No items in sale' });
     }
 
+    const getnetC2CConfigured = isGetnetC2CConfigured(GETNET_C2C_CONFIG);
+    if (paymentMethod === 'CARD' && !getnetC2CConfigured) {
+      return res.status(503).json({
+        error: 'Getnet POS no está configurado correctamente. No se registró la venta.',
+      });
+    }
+
     const presaleCustomer = customerId
       ? await prisma.user.findUnique({
           where: { id: customerId },
@@ -500,7 +505,7 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
     const total = subtotal - discount;
 
     // --- Getnet C2C card payment: create pending order and send command to POS terminal ---
-    if (paymentMethod === 'CARD' && isGetnetC2CConfigured()) {
+    if (paymentMethod === 'CARD' && getnetC2CConfigured) {
       const orderNumber = generatePOSOrderNumber();
 
       const order = await prisma.order.create({
@@ -538,7 +543,7 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
         amount: Math.round(total),
         ticketNumber: orderNumber,
         printOnPos: false,
-        saleType: 0,
+        saleType: 1,
         employeeId: GETNET_C2C_EMPLOYEE_ID,
         customId: order.id,
       };
