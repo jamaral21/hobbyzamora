@@ -3,6 +3,7 @@ import { prisma } from '../index.js';
 import { getPresaleUnavailableReason, getRequestedPresaleQuantity } from '../lib/presaleUtils.js';
 import { calculateProductPricing } from '../lib/productPricing.js';
 import { isGetnetC2CConfigured } from '../lib/getnetC2CConfig.js';
+import { parseGetnetC2CStatus } from '../lib/getnetC2CStatus.js';
 import { authenticate, requireRole, AuthRequest } from '../middleware/auth.js';
 
 const parseImages = (images: string): string[] => {
@@ -178,46 +179,6 @@ async function sendGetnetC2CCommand(path: string, payload: Record<string, unknow
   }
 
   return { raw: json, posTxId };
-}
-
-function parseGetnetC2CStatus(payload: any): 'APPROVED' | 'DECLINED' | 'PENDING' {
-  const candidateValues = [
-    payload?.status,
-    payload?.txStatus,
-    payload?.transactionStatus,
-    payload?.result,
-    payload?.message,
-    payload?.description,
-    payload?.response?.status,
-    payload?.response?.description,
-    payload?.data?.status,
-    payload?.data?.message,
-  ]
-    .filter((value) => value !== undefined && value !== null)
-    .map((value) => String(value).toUpperCase());
-
-  const responseCodeValues = [
-    payload?.responseCode,
-    payload?.code,
-    payload?.statusCode,
-    payload?.data?.responseCode,
-  ]
-    .filter((value) => value !== undefined && value !== null)
-    .map((value) => String(value));
-
-  if (responseCodeValues.some((code) => code === '0' || code === '00')) {
-    return 'APPROVED';
-  }
-
-  if (candidateValues.some((value) => value.includes('APPROV') || value.includes('APROB') || value.includes('AUTORIZ') || value.includes('SUCCESS') || value.includes('EXITOS'))) {
-    return 'APPROVED';
-  }
-
-  if (candidateValues.some((value) => value.includes('DECLIN') || value.includes('RECHAZ') || value.includes('ERROR') || value.includes('CANCEL') || value.includes('DENEG'))) {
-    return 'DECLINED';
-  }
-
-  return 'PENDING';
 }
 
 async function queryGetnetC2COperation(posTxId: string): Promise<any> {
