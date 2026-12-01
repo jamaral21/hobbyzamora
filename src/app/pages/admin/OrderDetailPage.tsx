@@ -19,6 +19,7 @@ const STATUS_OPTIONS = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCEL
 const PAYMENT_METHOD_OPTIONS: Array<{ value: Payment['method']; label: string }> = [
   { value: 'CARD', label: 'Tarjeta' },
   { value: 'GETNET', label: 'Getnet' },
+  { value: 'GETNET_POS', label: 'Tarjeta POS' },
   { value: 'CASH', label: 'Efectivo' },
   { value: 'TRANSFER', label: 'Transferencia' },
 ];

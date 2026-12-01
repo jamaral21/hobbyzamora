@@ -87,7 +87,7 @@ router.get('/', authenticate, requireRole('ADMIN', 'STAFF'), async (req, res) =>
     if (typeof paymentMethod === 'string' && paymentMethod) {
       const method = paymentMethod.toUpperCase();
       baseWhere.payments = {
-        some: { method: method === 'CARD' ? { in: ['CARD', 'GETNET'] } : method },
+        some: { method: method === 'CARD' ? { in: ['CARD', 'GETNET', 'GETNET_POS'] } : method },
       };
     }
 

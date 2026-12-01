@@ -127,7 +127,7 @@ export interface OrderItem {
 
 export interface Payment {
   id: string;
-  method: 'CARD' | 'CASH' | 'TRANSFER' | 'GETNET';
+  method: 'CARD' | 'CASH' | 'TRANSFER' | 'GETNET' | 'GETNET_POS';
   status: 'PENDING' | 'APPROVED' | 'DECLINED' | 'CANCELLED' | 'REFUNDED';
   amount: number;
   paidAt?: string;

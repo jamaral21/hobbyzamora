@@ -14,6 +14,7 @@ function getPaymentLabel(method?: string): string {
   switch ((method || '').toUpperCase()) {
     case 'CARD':
     case 'GETNET':
+    case 'GETNET_POS':
       return 'Tarjeta';
     case 'CASH':
       return 'Efectivo';
