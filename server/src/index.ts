@@ -34,6 +34,7 @@ import shipmentsRoutes from './routes/shipments.js';
 import uploadsRoutes from './routes/uploads.js';
 import siteMaintenanceRoutes from './routes/siteMaintenance.js';
 import adminUsersRoutes from './routes/adminUsers.js';
+import clientErrorRoutes from './routes/clientErrors.js';
 
 // Initialize Prisma
 export const prisma = new PrismaClient();
@@ -47,6 +48,7 @@ app.use(cors({
   origin: process.env.FRONTEND_URL || 'http://localhost:3000',
   credentials: true,
 }));
+app.use('/api/client-errors', express.json({ limit: '8kb' }), clientErrorRoutes);
 app.use(express.json({ limit: '100mb' }));
 
 // Serve uploaded files

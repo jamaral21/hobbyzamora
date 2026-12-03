@@ -1,6 +1,7 @@
-import { createBrowserRouter, redirect } from 'react-router';
+import { createBrowserRouter, redirect, type RouteObject } from 'react-router';
 import { useEffect, useState, type ComponentType } from 'react';
 import { Loader2 } from 'lucide-react';
+import { RouteErrorBoundary } from './components/RouteErrorBoundary';
 
 // Navigation
 import NavigationPage from './pages/NavigationPage';
@@ -34,6 +35,7 @@ import InstagramAgentPage from './pages/admin/InstagramAgentPage';
 import { PresalesPage as AdminPresalesPage } from './pages/admin/PresalesPage';
 import SectionsConfigPage from './pages/admin/SectionsConfigPage';
 import GetnetPaymentsPage from './pages/admin/GetnetPaymentsPage';
+import GetnetTerminalPage from './pages/admin/GetnetTerminalPage';
 
 import InstagramHealthPage from './pages/admin/InstagramHealthPage';
 
@@ -120,7 +122,7 @@ function withStoreMaintenance(Page: ComponentType) {
   };
 }
 
-export const router = createBrowserRouter([
+const routes: RouteObject[] = [
   // Navigation Overview
   {
     path: '/nav',
@@ -205,6 +207,10 @@ export const router = createBrowserRouter([
   {
     path: '/admin/payments/getnet',
     Component: GetnetPaymentsPage,
+  },
+  {
+    path: '/admin/getnet-terminal',
+    Component: GetnetTerminalPage,
   },
   {
     path: '/admin/orders/:id',
@@ -303,4 +309,9 @@ export const router = createBrowserRouter([
       </div>
     ),
   },
-]);
+];
+
+export const router = createBrowserRouter(routes.map((route) => ({
+  ...route,
+  errorElement: <RouteErrorBoundary />,
+})));

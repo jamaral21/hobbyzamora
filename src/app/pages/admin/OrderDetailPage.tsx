@@ -247,12 +247,23 @@ export default function OrderDetailPage() {
                   <div key={payment.id} className="flex items-center justify-between py-3">
                     <div>
                       <p className="text-sm font-medium text-foreground">
-                        {payment.method}
+                        {payment.method === 'GETNET_POS' ? 'Tarjeta POS (Getnet)' : payment.method}
                       </p>
                       {payment.paidAt && (
                         <p className="text-xs text-muted-foreground">
                           {formatChileDateTime(payment.paidAt)}
                         </p>
+                      )}
+                      {payment.method === 'GETNET_POS' && (
+                        <div className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                          {payment.getnetPaymentId && <p>IdPosTxs: {payment.getnetPaymentId}</p>}
+                          {payment.getnetOperationId && <p>Operation ID: {payment.getnetOperationId}</p>}
+                          {payment.getnetSaleType && <p>Tipo de venta: {payment.getnetSaleType}</p>}
+                          <p>Impresión POS: {payment.getnetPrintOnPos ? 'Sí' : 'No'}</p>
+                          <Link to="/admin/getnet-terminal" className="inline-block pt-1 text-primary hover:underline">
+                            Abrir terminal Getnet
+                          </Link>
+                        </div>
                       )}
                     </div>
                     <div className="flex items-center gap-3">

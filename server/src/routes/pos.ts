@@ -4,6 +4,7 @@ import { getPresaleUnavailableReason, getRequestedPresaleQuantity } from '../lib
 import { calculateProductPricing } from '../lib/productPricing.js';
 import { isGetnetC2CConfigured } from '../lib/getnetC2CConfig.js';
 import { parseGetnetC2CStatus } from '../lib/getnetC2CStatus.js';
+import { buildGetnetC2CPayload, sanitizeGetnetC2CValue, type GetnetC2CAction } from '../lib/getnetC2CPayload.js';
 import { authenticate, requireRole, AuthRequest } from '../middleware/auth.js';
 
 const parseImages = (images: string): string[] => {
@@ -156,48 +157,138 @@ async function getGetnetC2CToken(): Promise<string> {
 
 async function sendGetnetC2CCommand(path: string, payload: Record<string, unknown>): Promise<GetnetPosCommandResult> {
   const token = await getGetnetC2CToken();
-  const response = await fetch(`${GETNET_C2C_BASE_URL}${path}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 90_000);
 
-  const { parsed: json, rawText } = await readResponseBody(response);
+  try {
+    const response = await fetch(`${GETNET_C2C_BASE_URL}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
 
-  if (!response.ok) {
-    console.error('Getnet C2C command error:', { path, status: response.status, body: rawText, payload: json });
-    throw new Error(`Getnet C2C rechazo el comando enviado al POS. Detalle: ${rawText || 'sin cuerpo'}`);
+    const { parsed: json, rawText } = await readResponseBody(response);
+
+    if (!response.ok) {
+      console.error('Getnet C2C command error:', { path, status: response.status, body: rawText, payload: json });
+      throw new Error(`Getnet C2C rechazo el comando enviado al POS. Detalle: ${rawText || 'sin cuerpo'}`);
+    }
+
+    const posTxId = extractGetnetPosTxId(json);
+    if (!posTxId) {
+      console.error('Getnet C2C command without idPosTxs:', { path, body: rawText, payload: json });
+      throw new Error(`Getnet C2C no devolvio id de operacion. Respuesta: ${rawText || 'sin cuerpo'}`);
+    }
+
+    return { raw: json, posTxId };
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error('Getnet C2C excedio el tiempo esperado de 90 segundos.');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
   }
-
-  const posTxId = extractGetnetPosTxId(json);
-  if (!posTxId) {
-    console.error('Getnet C2C command without idPosTxs:', { path, body: rawText, payload: json });
-    throw new Error(`Getnet C2C no devolvio id de operacion. Respuesta: ${rawText || 'sin cuerpo'}`);
-  }
-
-  return { raw: json, posTxId };
 }
 
 async function queryGetnetC2COperation(posTxId: string): Promise<any> {
   const token = await getGetnetC2CToken();
-  const response = await fetch(`${GETNET_C2C_BASE_URL}/api/PosTxs/${posTxId}`, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20_000);
 
-  const { parsed: json, rawText } = await readResponseBody(response);
+  try {
+    const response = await fetch(`${GETNET_C2C_BASE_URL}/api/PosTxs/${posTxId}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      signal: controller.signal,
+    });
 
-  if (!response.ok) {
-    console.error('Getnet C2C query error:', { posTxId, status: response.status, body: rawText, payload: json });
-    throw new Error(`No fue posible consultar la operacion en Getnet C2C. Detalle: ${rawText || 'sin cuerpo'}`);
+    const { parsed: json, rawText } = await readResponseBody(response);
+
+    if (!response.ok) {
+      console.error('Getnet C2C query error:', { posTxId, status: response.status, body: rawText, payload: json });
+      throw new Error(`No fue posible consultar la operacion en Getnet C2C. Detalle: ${rawText || 'sin cuerpo'}`);
+    }
+
+    return json;
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error('La consulta a Getnet C2C excedio el tiempo esperado.');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function resolveC2CFinalState(posTxId: string, attempts = 20, intervalMs = 3000): Promise<{
+  operation: any;
+  status: 'APPROVED' | 'DECLINED' | 'PENDING';
+}> {
+  let operation: any = null;
+
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    operation = await queryGetnetC2COperation(posTxId);
+
+    if (operation?.code === 0 || operation?.code === '0') {
+      return { operation, status: 'DECLINED' };
+    }
+
+    if (operation?.code === 1 || operation?.code === '1') {
+      return { operation, status: parseGetnetC2CStatus(operation) };
+    }
+
+    if (attempt < attempts - 1) {
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
   }
 
-  return json;
+  return { operation, status: 'PENDING' };
+}
+
+async function recordC2COperationLog(data: {
+  orderId?: string | null;
+  orderNumber?: string | null;
+  paymentId?: string | null;
+  action: string;
+  idPosTxs?: string | null;
+  operationId?: string | null;
+  saleType?: number | null;
+  printOnPos?: boolean;
+  request?: unknown;
+  response?: unknown;
+  status?: string;
+  responseCode?: string | null;
+  responseMessage?: string | null;
+  errorMessage?: string | null;
+}) {
+  const sanitizedRequest = data.request ? JSON.stringify(sanitizeGetnetC2CValue(data.request)).slice(0, 20000) : null;
+  const sanitizedResponse = data.response ? JSON.stringify(sanitizeGetnetC2CValue(data.response)).slice(0, 20000) : null;
+
+  await prisma.getnetC2COperationLog.create({
+    data: {
+      orderId: data.orderId ?? null,
+      orderNumber: data.orderNumber ?? null,
+      paymentId: data.paymentId ?? null,
+      action: data.action,
+      idPosTxs: data.idPosTxs ?? null,
+      operationId: data.operationId ?? null,
+      saleType: data.saleType ?? null,
+      printOnPos: data.printOnPos ?? false,
+      requestJson: sanitizedRequest,
+      responseJson: sanitizedResponse,
+      status: data.status ?? 'PENDING',
+      responseCode: data.responseCode ?? null,
+      responseMessage: data.responseMessage?.slice(0, 500) ?? null,
+      errorMessage: data.errorMessage?.slice(0, 500) ?? null,
+    },
+  });
 }
 
 const router = Router();
@@ -335,6 +426,8 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
       paymentMethod,
       amountPaid,
       notes,
+      saleType,
+      printOnPos,
     } = req.body;
 
     if (!items || items.length === 0) {
@@ -503,9 +596,11 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
         command: 100,
         amount: Math.round(total),
         ticketNumber: orderNumber,
-        printOnPos: false,
-        saleType: 1,
+        printOnPos: typeof printOnPos === 'boolean' ? printOnPos : false,
+        saleType: Number.isInteger(saleType) && saleType >= 1 && saleType <= 6 ? saleType : 1,
         employeeId: GETNET_C2C_EMPLOYEE_ID,
+        softwareName: 'HobbyZamora POS',
+        softwareVersion: '1.0.0',
         customId: order.id,
       };
 
@@ -519,8 +614,23 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
         where: { id: order.payments[0].id },
         data: {
           getnetPaymentId: saleCommand.posTxId,
+          getnetSaleType: Number.isInteger(saleType) && saleType >= 1 && saleType <= 6 ? saleType : 1,
+          getnetPrintOnPos: typeof printOnPos === 'boolean' ? printOnPos : false,
           getnetCheckoutUrl: null,
         },
+      });
+
+      await recordC2COperationLog({
+        orderId: order.id,
+        orderNumber,
+        paymentId: order.payments[0].id,
+        action: 'SALE',
+        idPosTxs: saleCommand.posTxId,
+        saleType: Number.isInteger(saleType) && saleType >= 1 && saleType <= 6 ? saleType : 1,
+        printOnPos: typeof printOnPos === 'boolean' ? printOnPos : false,
+        request: salePayload,
+        response: saleCommand.raw,
+        status: 'PENDING',
       });
 
       // Deduct stock for non-presale items. Las reservas de preventa se marcan como
@@ -635,6 +745,201 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
   }
 });
 
+router.post('/getnet/command', authenticate, requireRole('ADMIN', 'STAFF'), async (req, res) => {
+  try {
+    const {
+      action,
+      paymentId,
+      orderId,
+      printOnPos = false,
+      operationId,
+      authorizationCode,
+      amount,
+      idPosTxs,
+    } = req.body as {
+      action?: string;
+      paymentId?: string;
+      orderId?: string;
+      printOnPos?: boolean;
+      operationId?: number;
+      authorizationCode?: string;
+      amount?: number;
+      idPosTxs?: string;
+    };
+
+    const normalizedAction = String(action || '').toUpperCase() as GetnetC2CAction;
+    const allowedActions = new Set<GetnetC2CAction>(['POLL', 'REFUND', 'CLOSE', 'DETAILS', 'RETURN', 'DUPLICATE', 'GET_TRANSACTION']);
+    if (!allowedActions.has(normalizedAction)) {
+      return res.status(400).json({ error: 'Acción C2C no soportada' });
+    }
+
+    let order = null as null | { id: string; orderNumber: string };
+    let payment = null as null | { id: string; getnetPaymentId: string | null };
+
+    if (paymentId) {
+      const paymentResult = await prisma.payment.findUnique({
+        where: { id: paymentId },
+        select: { id: true, getnetPaymentId: true, order: { select: { id: true, orderNumber: true } } },
+      });
+      if (paymentResult) {
+        payment = { id: paymentResult.id, getnetPaymentId: paymentResult.getnetPaymentId };
+        order = { id: paymentResult.order.id, orderNumber: paymentResult.order.orderNumber };
+      }
+    } else if (orderId) {
+      order = await prisma.order.findUnique({
+        where: { id: orderId },
+        select: { id: true, orderNumber: true },
+      });
+    }
+
+    const basePayload: Record<string, unknown> = {
+      idTerminal: GETNET_C2C_TERMINAL_ID,
+      idSucursal: GETNET_C2C_BRANCH_ID,
+      serialNumber: GETNET_C2C_SERIAL_NUMBER,
+      printOnPos,
+      customId: order?.id,
+      softwareName: 'HobbyZamora POS',
+      softwareVersion: '1.0.0',
+    };
+
+    let path = '';
+    let payload: Record<string, unknown> = buildGetnetC2CPayload(normalizedAction as GetnetC2CAction, {
+      idTerminal: GETNET_C2C_TERMINAL_ID,
+      idSucursal: GETNET_C2C_BRANCH_ID,
+      serialNumber: GETNET_C2C_SERIAL_NUMBER,
+      printOnPos,
+      customId: order?.id,
+      softwareName: 'HobbyZamora POS',
+      softwareVersion: '1.0.0',
+    }, { operationId, authorizationCode, amount, idPosTxs });
+
+    if (normalizedAction === 'POLL') {
+      path = '/api/postxs/poll';
+    } else if (normalizedAction === 'REFUND') {
+      if (!Number.isInteger(operationId)) return res.status(400).json({ error: 'operationId es requerido' });
+      path = '/api/postxs/refund';
+    } else if (normalizedAction === 'CLOSE') {
+      path = '/api/postxs/close';
+      payload.command = 103;
+    } else if (normalizedAction === 'DETAILS') {
+      path = '/api/postxs/details';
+      payload.command = 105;
+    } else if (normalizedAction === 'RETURN') {
+      if (typeof authorizationCode !== 'string' || !authorizationCode.trim()) {
+        return res.status(400).json({ error: 'authorizationCode es requerido' });
+      }
+      if (!Number.isFinite(amount) || amount === undefined || amount <= 0) {
+        return res.status(400).json({ error: 'amount debe ser mayor a cero' });
+      }
+      path = '/api/postxs/return';
+      payload.authorizationCode = authorizationCode.trim();
+      payload.amount = Math.round(amount);
+    } else if (normalizedAction === 'DUPLICATE') {
+      if (!Number.isInteger(operationId)) return res.status(400).json({ error: 'operationId es requerido' });
+      path = '/api/postxs/duplicate';
+      payload.operationId = operationId;
+    } else if (normalizedAction === 'GET_TRANSACTION') {
+      if (!idPosTxs) return res.status(400).json({ error: 'idPosTxs es requerido' });
+      path = '/api/PosTxs/get_transaction';
+      payload.idPosTxs = Number(idPosTxs) || idPosTxs;
+    }
+
+    const command = await sendGetnetC2CCommand(path, payload);
+
+    let finalOperation = command.raw;
+    let finalStatus: 'APPROVED' | 'DECLINED' | 'PENDING' = 'PENDING';
+
+    if (normalizedAction !== 'GET_TRANSACTION') {
+      const resolved = await resolveC2CFinalState(command.posTxId);
+      finalOperation = resolved.operation;
+      finalStatus = resolved.status;
+    } else {
+      finalOperation = await queryGetnetC2COperation(command.posTxId);
+      finalStatus = parseGetnetC2CStatus(finalOperation);
+    }
+
+    const nestedResponse = finalOperation?.data?.response ?? finalOperation?.response ?? finalOperation?.data ?? null;
+    const responseCode = nestedResponse?.responseCode !== undefined && nestedResponse?.responseCode !== null
+      ? String(nestedResponse.responseCode)
+      : finalOperation?.errorCode !== undefined
+        ? String(finalOperation.errorCode)
+        : null;
+    const responseMessage = typeof nestedResponse?.responseMessage === 'string'
+      ? nestedResponse.responseMessage
+      : typeof finalOperation?.message === 'string'
+        ? finalOperation.message
+        : null;
+
+    await recordC2COperationLog({
+      orderId: order?.id,
+      orderNumber: order?.orderNumber,
+      paymentId: payment?.id,
+      action: normalizedAction,
+      idPosTxs: command.posTxId,
+      operationId: nestedResponse?.operationId !== undefined
+        ? String(nestedResponse.operationId)
+        : Number.isInteger(operationId)
+          ? String(operationId)
+          : null,
+      printOnPos,
+      request: payload,
+      response: {
+        initial: command.raw,
+        final: finalOperation,
+      },
+      status: finalStatus,
+      responseCode,
+      responseMessage,
+    });
+
+    return res.json({
+      action: normalizedAction,
+      idPosTxs: command.posTxId,
+      status: finalStatus,
+      responseCode,
+      responseMessage,
+      getnet: {
+        initial: command.raw,
+        final: finalOperation,
+      },
+    });
+  } catch (error) {
+    console.error('Getnet C2C command operation error:', error);
+    const message = error instanceof Error ? error.message : 'No fue posible ejecutar la operación C2C';
+    res.status(message.includes('Getnet C2C') ? 502 : 500).json({ error: message });
+  }
+});
+
+router.get('/getnet/operations', authenticate, requireRole('ADMIN', 'STAFF'), async (req, res) => {
+  try {
+    const paymentId = typeof req.query.paymentId === 'string' ? req.query.paymentId : undefined;
+    const orderId = typeof req.query.orderId === 'string' ? req.query.orderId : undefined;
+    const action = typeof req.query.action === 'string' ? req.query.action : undefined;
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
+
+    const logs = await prisma.getnetC2COperationLog.findMany({
+      where: {
+        ...(paymentId ? { paymentId } : {}),
+        ...(orderId ? { orderId } : {}),
+        ...(action ? { action } : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+
+    res.json({
+      operations: logs.map((log) => ({
+        ...log,
+        requestJson: log.requestJson ? JSON.parse(log.requestJson) : null,
+        responseJson: log.responseJson ? JSON.parse(log.responseJson) : null,
+      })),
+    });
+  } catch (error) {
+    console.error('Get C2C operations error:', error);
+    res.status(500).json({ error: 'No se pudo obtener el historial C2C' });
+  }
+});
+
 router.post('/getnet/status', authenticate, requireRole('ADMIN', 'STAFF'), async (req, res) => {
   try {
     const { paymentId } = req.body as { paymentId?: string };
@@ -666,7 +971,47 @@ router.post('/getnet/status', authenticate, requireRole('ADMIN', 'STAFF'), async
     }
 
     const operation = await queryGetnetC2COperation(payment.getnetPaymentId);
+    const nestedResponse = operation?.data?.response ?? operation?.response ?? operation?.data ?? operation;
     const normalizedStatus = parseGetnetC2CStatus(operation);
+    const responseCode = nestedResponse?.responseCode !== undefined && nestedResponse?.responseCode !== null
+      ? String(nestedResponse.responseCode)
+      : null;
+    const responseMessage = typeof nestedResponse?.responseMessage === 'string'
+      ? nestedResponse.responseMessage
+      : typeof operation?.message === 'string'
+        ? operation.message
+        : null;
+    const operationId = nestedResponse?.operationId !== undefined && nestedResponse?.operationId !== null
+      ? String(nestedResponse.operationId)
+      : null;
+
+    await prisma.payment.update({
+      where: { id: payment.id },
+      data: {
+        getnetOperationId: operationId,
+        getnetStatus: typeof operation?.status === 'string' ? operation.status : null,
+        getnetResponseCode: responseCode,
+        getnetResponseMessage: responseMessage,
+        cardLast4: typeof nestedResponse?.last4Digits === 'string' ? nestedResponse.last4Digits : typeof nestedResponse?.last4Digits === 'number' ? String(nestedResponse.last4Digits) : null,
+        cardBrand: typeof nestedResponse?.cardBrand === 'string' ? nestedResponse.cardBrand : null,
+      },
+    });
+
+    await recordC2COperationLog({
+      orderId: payment.orderId,
+      orderNumber: payment.order.orderNumber,
+      paymentId: payment.id,
+      action: 'POLL_STATUS',
+      idPosTxs: payment.getnetPaymentId,
+      operationId,
+      saleType: null,
+      printOnPos: false,
+      request: { idPosTxs: payment.getnetPaymentId },
+      response: operation,
+      status: normalizedStatus,
+      responseCode,
+      responseMessage,
+    });
 
     if (normalizedStatus === 'APPROVED') {
       await prisma.$transaction(async (tx) => {

@@ -131,6 +131,10 @@ export interface Payment {
   status: 'PENDING' | 'APPROVED' | 'DECLINED' | 'CANCELLED' | 'REFUNDED';
   amount: number;
   paidAt?: string;
+  getnetPaymentId?: string | null;
+  getnetOperationId?: string | null;
+  getnetSaleType?: number | null;
+  getnetPrintOnPos?: boolean;
   getnetStatus?: string | null;
   getnetResponseCode?: string | null;
   getnetResponseMessage?: string | null;
@@ -870,6 +874,8 @@ export const posAPI = {
     paymentMethod: 'CASH' | 'CARD' | 'TRANSFER';
     amountPaid?: number;
     notes?: string;
+    saleType?: number;
+    printOnPos?: boolean;
   }) =>
     fetchAPI<Order & { change: number; paymentId?: string; getnetOperationId?: string }>('/pos/sale', {
       method: 'POST',
@@ -881,6 +887,44 @@ export const posAPI = {
       method: 'POST',
       body: JSON.stringify({ paymentId }),
     }, 'admin'),
+
+  executeGetnetCommand: (data: {
+    action: 'POLL' | 'REFUND' | 'CLOSE' | 'DETAILS' | 'RETURN' | 'DUPLICATE' | 'GET_TRANSACTION';
+    paymentId?: string;
+    orderId?: string;
+    printOnPos?: boolean;
+    operationId?: number;
+    authorizationCode?: string;
+    amount?: number;
+    idPosTxs?: string;
+  }) =>
+    fetchAPI<{ action: string; idPosTxs: string; status: string; responseCode: string | null; responseMessage: string | null; getnet: unknown }>('/pos/getnet/command', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }, 'admin'),
+
+  getGetnetOperations: (params?: { paymentId?: string; orderId?: string; action?: string; limit?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.paymentId) query.set('paymentId', params.paymentId);
+    if (params?.orderId) query.set('orderId', params.orderId);
+    if (params?.action) query.set('action', params.action);
+    if (params?.limit) query.set('limit', String(params.limit));
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return fetchAPI<{ operations: Array<{
+      id: string;
+      action: string;
+      idPosTxs: string | null;
+      operationId: string | null;
+      saleType: number | null;
+      printOnPos: boolean;
+      status: string;
+      responseCode: string | null;
+      responseMessage: string | null;
+      requestJson: unknown;
+      responseJson: unknown;
+      createdAt: string;
+    }> }>(`/pos/getnet/operations${suffix}`, undefined, 'admin');
+  },
 
   getTodaySales: () =>
     fetchAPI<{

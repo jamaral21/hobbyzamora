@@ -46,6 +46,8 @@ export default function POSPage() {
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [paymentFlowState, setPaymentFlowState] = useState<'idle' | 'sending' | 'pending' | 'completed'>('idle');
+  const [saleType, setSaleType] = useState(1);
+  const [printOnPos, setPrintOnPos] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [getnetPending, setGetnetPending] = useState<{
     orderNumber: string;
@@ -197,6 +199,8 @@ export default function POSPage() {
         items: cartItems.map(item => ({ productId: item.id, quantity: item.quantity, price: item.price })),
         paymentMethod: methodMap[method],
         amountPaid,
+        saleType,
+        printOnPos,
         ...(selectedCustomer && {
           customerName: selectedCustomer.name,
           customerEmail: selectedCustomer.email,
@@ -477,6 +481,32 @@ export default function POSPage() {
                 {paymentError}
               </div>
             )}
+            <div className="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-border bg-secondary/40 p-3 sm:grid-cols-2">
+              <label className="text-sm text-muted-foreground">
+                Tipo de venta
+                <select
+                  value={saleType}
+                  onChange={(event) => setSaleType(Number(event.target.value))}
+                  className="mt-1 w-full rounded-lg border border-border bg-card px-3 py-2 text-foreground"
+                >
+                  <option value={1}>1 - Compra afecta</option>
+                  <option value={2}>2 - Factura afecta</option>
+                  <option value={3}>3 - Compra exenta</option>
+                  <option value={4}>4 - Factura exenta</option>
+                  <option value={5}>5 - Recaudación afecta</option>
+                  <option value={6}>6 - Recaudación exenta</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-2 self-end rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground">
+                <input
+                  type="checkbox"
+                  checked={printOnPos}
+                  onChange={(event) => setPrintOnPos(event.target.checked)}
+                  className="h-4 w-4 accent-primary"
+                />
+                Imprimir voucher en POS
+              </label>
+            </div>
             <PaymentSelector
               total={total}
               onSelectPayment={handlePayment}

@@ -234,8 +234,11 @@ model Payment {
   amount Decimal
 
   getnetPaymentId   String?
+  getnetOperationId String?
   getnetOrderId     String?
   getnetCheckoutUrl String?
+  getnetSaleType    Int?
+  getnetPrintOnPos  Boolean @default(false)
   getnetStatus          String?
   getnetResponseCode    String?
   getnetResponseMessage String?
@@ -248,6 +251,30 @@ model Payment {
   updatedAt DateTime  @updatedAt
 
   @@map("payments")
+}
+
+model GetnetC2COperationLog {
+  id              String   @id @default(uuid())
+  orderId         String?
+  orderNumber     String?
+  paymentId       String?
+  action          String
+  idPosTxs        String?
+  operationId     String?
+  saleType        Int?
+  printOnPos      Boolean  @default(false)
+  requestJson     String?
+  responseJson    String?
+  status          String   @default("PENDING")
+  responseCode    String?
+  responseMessage String?
+  errorMessage    String?
+  createdAt       DateTime @default(now())
+
+  @@index([orderId, createdAt])
+  @@index([paymentId, createdAt])
+  @@index([action, createdAt])
+  @@map("getnet_c2c_operation_logs")
 }
 
 model GetnetPaymentLog {

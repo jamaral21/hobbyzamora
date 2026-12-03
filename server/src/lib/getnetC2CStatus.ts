@@ -1,6 +1,17 @@
 export type GetnetC2CStatus = 'APPROVED' | 'DECLINED' | 'PENDING';
 
 export function parseGetnetC2CStatus(payload: any): GetnetC2CStatus {
+  if (payload?.code === 2 || payload?.code === '2') {
+    return 'PENDING';
+  }
+
+  const nestedResponse = payload?.data?.response ?? payload?.response ?? null;
+  if (nestedResponse?.responseCode !== undefined && nestedResponse?.responseCode !== null) {
+    const responseCode = String(nestedResponse.responseCode);
+    if (responseCode === '0' || responseCode === '00') return 'APPROVED';
+    return 'DECLINED';
+  }
+
   const candidateValues = [
     payload?.status,
     payload?.txStatus,
@@ -22,7 +33,6 @@ export function parseGetnetC2CStatus(payload: any): GetnetC2CStatus {
 
   const responseCodeValues = [
     payload?.responseCode,
-    payload?.code,
     payload?.statusCode,
     payload?.data?.responseCode,
     payload?.data?.response?.responseCode,
@@ -36,6 +46,10 @@ export function parseGetnetC2CStatus(payload: any): GetnetC2CStatus {
 
   if (candidateValues.some((value) => value.includes('APPROV') || value.includes('APROB') || value.includes('AUTORIZ') || value.includes('SUCCESS') || value.includes('EXITOS'))) {
     return 'APPROVED';
+  }
+
+  if (responseCodeValues.some((code) => ['1006', '2001', '2003'].includes(code))) {
+    return 'DECLINED';
   }
 
   if (candidateValues.some((value) => value.includes('DECLIN') || value.includes('RECHAZ') || value.includes('ERROR') || value.includes('CANCEL') || value.includes('DENEG'))) {

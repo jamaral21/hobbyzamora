@@ -15,14 +15,29 @@ describe('Getnet C2C status parsing', () => {
     })).toBe('APPROVED');
   });
 
-  it('recognizes declined and pending C2C responses', () => {
+  it('recognizes declined, cancellation, timeout, invalid transaction, and pending C2C responses', () => {
     expect(parseGetnetC2CStatus({
       data: { response: { responseCode: 51, responseMessage: 'Rechazada' } },
+    })).toBe('DECLINED');
+    expect(parseGetnetC2CStatus({
+      data: { response: { responseCode: 1006, responseMessage: 'Cancelado por POS' } },
+    })).toBe('DECLINED');
+    expect(parseGetnetC2CStatus({
+      data: { response: { responseCode: 2001, responseMessage: 'Timeout' } },
+    })).toBe('DECLINED');
+    expect(parseGetnetC2CStatus({
+      code: 1,
+      data: { response: { responseCode: 1007, responseMessage: 'No existe transacción' } },
     })).toBe('DECLINED');
     expect(parseGetnetC2CStatus({
       code: 1,
       status: 'PENDING',
       data: { response: {} },
+    })).toBe('PENDING');
+    expect(parseGetnetC2CStatus({
+      code: 2,
+      status: 'OK',
+      data: null,
     })).toBe('PENDING');
   });
 });
