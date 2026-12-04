@@ -1,5 +1,7 @@
 # Certificación C2C Getnet
 
+**Integración:** Cloud to Cloud (C2C) mediante API REST; no usamos SDK ni conexión USB.
+
 **Estado:** ✅ Operable | ❌ No operable | ⚠️ Requiere prueba real
 
 ## Preparación
@@ -19,7 +21,7 @@
 | 5 | Anulación con operación inválida | ✅ | Sí | Ingresar un `operationId` inexistente; validar código distinto de `0`, preferentemente `1007`. |
 | 6 | Anulación débito real | ✅ ⚠️ | Sí | Usar el `operationId` de una venta con débito aprobada; ejecutar **Anular venta**. |
 | 7 | Timeout durante Operar Tarjeta | ✅ ⚠️ | Sí | Enviar venta y esperar sin tocar el POS; validar timeout y retorno a caja. |
-| 8 | Cancelar desde caja | ❌ | Sí | Pendiente: no se encontró un comando C2C confirmado para cancelar una venta en proceso; no ejecutar hasta recibirlo de Getnet. |
+| 8 | Cancelar desde caja (solo SDK) | — | No aplica | Fuera de alcance: usamos C2C por API, no SDK. |
 | 9 | Cancelar desde el POS | ✅ ⚠️ | Sí | Enviar venta; cancelar en el POS; validar estado final cancelado. |
 | 10 | Cancelar y reprocesar | ✅ ⚠️ | Sí | Cancelar una operación; esperar su estado final; enviar una nueva venta. |
 | 11 | Devolución total crédito | ✅ ⚠️ | Sí | Usar código de autorización y monto total de una venta aprobada; ejecutar **Devolver monto**. |
@@ -39,7 +41,7 @@
 | 25 | Polling terminal C2C | ✅ | Sí | Ejecutar **Reconocer terminal** y validar respuesta del terminal asignado. |
 | 26 | Polling USB desconectado | ❌ | No | No aplica: no existe comunicación USB/COM. |
 | 27 | Polling C2C sin terminal | ✅ ⚠️ | Sí | Desconectar terminal o detener comunicación; ejecutar **Reconocer terminal**; validar timeout breve. |
-| 28 | Venta con POS desconectado de caja | ✅ ⚠️ | Sí | Enviar venta con servicio desconectado; guardar timeout o respuesta. |
+| 28 | Venta con POS desconectado de caja (solo SDK) | — | No aplica | Fuera de alcance: usamos C2C por API, no SDK. |
 | 29 | Venta sin Internet | ✅ ⚠️ | Sí | Cortar Internet del POS; enviar venta; validar mensaje de comunicación y estado no aprobado. |
 | 30 | Reporte vendedor | ❌ | No | Sin implementación C2C; probar manualmente desde el POS. |
 | 31 | Reporte propina | ❌ | No | Sin implementación C2C; probar manualmente desde el POS. |
