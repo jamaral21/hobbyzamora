@@ -65,7 +65,7 @@ export default function GetnetTerminalPage() {
     void loadOperations();
   }, [isAuthenticated]);
 
-  const execute = async (action: 'POLL' | 'REFUND' | 'CLOSE' | 'DETAILS' | 'RETURN' | 'DUPLICATE' | 'GET_TRANSACTION', data: Record<string, unknown> = {}) => {
+  const execute = async (action: 'POLL' | 'REFUND' | 'CLOSE' | 'DETAILS' | 'RETURN' | 'DUPLICATE' | 'GET_TRANSACTION' | 'C2C_MODE', data: Record<string, unknown> = {}) => {
     setRunning(action);
     setError(null);
     try {
@@ -133,6 +133,14 @@ export default function GetnetTerminalPage() {
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
+            <Button variant="outline" disabled={running !== null} onClick={() => void execute('C2C_MODE', { c2cMode: false })}>
+              {running === 'C2C_MODE' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Activity className="h-4 w-4" />}
+              Salir modo C2C
+            </Button>
+            <Button variant="outline" disabled={running !== null} onClick={() => void execute('C2C_MODE', { c2cMode: true })}>
+              {running === 'C2C_MODE' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Activity className="h-4 w-4" />}
+              Entrar modo C2C
+            </Button>
             <Button variant="outline" disabled={running !== null} onClick={() => void execute('POLL')}>
               {running === 'POLL' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Activity className="h-4 w-4" />}
               Reconocer terminal

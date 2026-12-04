@@ -756,6 +756,7 @@ router.post('/getnet/command', authenticate, requireRole('ADMIN', 'STAFF'), asyn
       authorizationCode,
       amount,
       idPosTxs,
+      c2cMode,
     } = req.body as {
       action?: string;
       paymentId?: string;
@@ -765,10 +766,11 @@ router.post('/getnet/command', authenticate, requireRole('ADMIN', 'STAFF'), asyn
       authorizationCode?: string;
       amount?: number;
       idPosTxs?: string;
+      c2cMode?: boolean;
     };
 
     const normalizedAction = String(action || '').toUpperCase() as GetnetC2CAction;
-    const allowedActions = new Set<GetnetC2CAction>(['POLL', 'REFUND', 'CLOSE', 'DETAILS', 'RETURN', 'DUPLICATE', 'GET_TRANSACTION']);
+    const allowedActions = new Set<GetnetC2CAction>(['POLL', 'REFUND', 'CLOSE', 'DETAILS', 'RETURN', 'DUPLICATE', 'GET_TRANSACTION', 'C2C_MODE']);
     if (!allowedActions.has(normalizedAction)) {
       return res.status(400).json({ error: 'Acción C2C no soportada' });
     }
@@ -811,7 +813,7 @@ router.post('/getnet/command', authenticate, requireRole('ADMIN', 'STAFF'), asyn
       customId: order?.id,
       softwareName: 'HobbyZamora POS',
       softwareVersion: '1.0.0',
-    }, { operationId, authorizationCode, amount, idPosTxs });
+    }, { operationId, authorizationCode, amount, idPosTxs, c2cMode });
 
     if (normalizedAction === 'POLL') {
       path = '/api/postxs/poll';
@@ -838,6 +840,9 @@ router.post('/getnet/command', authenticate, requireRole('ADMIN', 'STAFF'), asyn
       if (!Number.isInteger(operationId)) return res.status(400).json({ error: 'operationId es requerido' });
       path = '/api/postxs/duplicate';
       payload.operationId = operationId;
+    } else if (normalizedAction === 'C2C_MODE') {
+      if (typeof c2cMode !== 'boolean') return res.status(400).json({ error: 'c2cMode es requerido' });
+      path = '/api/postxs/c2cmode';
     } else if (normalizedAction === 'GET_TRANSACTION') {
       if (!idPosTxs) return res.status(400).json({ error: 'idPosTxs es requerido' });
       path = '/api/PosTxs/get_transaction';

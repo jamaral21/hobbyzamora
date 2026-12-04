@@ -889,7 +889,7 @@ export const posAPI = {
     }, 'admin'),
 
   executeGetnetCommand: (data: {
-    action: 'POLL' | 'REFUND' | 'CLOSE' | 'DETAILS' | 'RETURN' | 'DUPLICATE' | 'GET_TRANSACTION';
+    action: 'POLL' | 'REFUND' | 'CLOSE' | 'DETAILS' | 'RETURN' | 'DUPLICATE' | 'GET_TRANSACTION' | 'C2C_MODE';
     paymentId?: string;
     orderId?: string;
     printOnPos?: boolean;
@@ -897,6 +897,7 @@ export const posAPI = {
     authorizationCode?: string;
     amount?: number;
     idPosTxs?: string;
+    c2cMode?: boolean;
   }) =>
     fetchAPI<{ action: string; idPosTxs: string; status: string; responseCode: string | null; responseMessage: string | null; getnet: unknown }>('/pos/getnet/command', {
       method: 'POST',

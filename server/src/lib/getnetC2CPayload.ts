@@ -1,4 +1,4 @@
-export type GetnetC2CAction = 'POLL' | 'REFUND' | 'CLOSE' | 'DETAILS' | 'RETURN' | 'DUPLICATE' | 'GET_TRANSACTION';
+export type GetnetC2CAction = 'POLL' | 'REFUND' | 'CLOSE' | 'DETAILS' | 'RETURN' | 'DUPLICATE' | 'GET_TRANSACTION' | 'C2C_MODE';
 
 export interface GetnetC2CBasePayload {
   idTerminal: string;
@@ -18,6 +18,7 @@ export function buildGetnetC2CPayload(
     authorizationCode?: string;
     amount?: number;
     idPosTxs?: string;
+    c2cMode?: boolean;
   } = {},
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = { ...base };
@@ -48,6 +49,10 @@ export function buildGetnetC2CPayload(
     case 'GET_TRANSACTION':
       payload.command = 99;
       payload.idPosTxs = options.idPosTxs;
+      break;
+    case 'C2C_MODE':
+      payload.command = 129;
+      payload.c2cMode = options.c2cMode;
       break;
   }
 

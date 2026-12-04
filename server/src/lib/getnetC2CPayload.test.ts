@@ -20,6 +20,7 @@ describe('Getnet C2C payload building', () => {
     expect(buildGetnetC2CPayload('RETURN', base, { authorizationCode: 'XZ123456', amount: 1500 }).command).toBe(108);
     expect(buildGetnetC2CPayload('DUPLICATE', base, { operationId: 123 }).command).toBe(109);
     expect(buildGetnetC2CPayload('GET_TRANSACTION', base, { idPosTxs: '9957' }).command).toBe(99);
+    expect(buildGetnetC2CPayload('C2C_MODE', base, { c2cMode: false }).command).toBe(129);
   });
 
   it('includes required refund, return, duplicate and transaction fields', () => {
@@ -35,6 +36,8 @@ describe('Getnet C2C payload building', () => {
     });
     expect(buildGetnetC2CPayload('DUPLICATE', base, { operationId: 123 }).operationId).toBe(123);
     expect(buildGetnetC2CPayload('GET_TRANSACTION', base, { idPosTxs: '9957' }).idPosTxs).toBe('9957');
+    expect(buildGetnetC2CPayload('C2C_MODE', base, { c2cMode: true })).toMatchObject({ command: 129, c2cMode: true });
+    expect(buildGetnetC2CPayload('C2C_MODE', base, { c2cMode: false })).toMatchObject({ command: 129, c2cMode: false });
   });
 
   it('redacts credentials and card evidence while keeping operation fields', () => {
