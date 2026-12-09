@@ -8,8 +8,20 @@ import { Badge } from '../../components/design-system/Badge';
 import { ordersAPI, paymentsAPI } from '../../lib/api';
 import { useCartStore } from '../../lib/store';
 import { formatChileDate } from '../../lib/chileDate';
+import { clearCheckoutAttempt } from '../../lib/checkoutAttempt';
+import { RequireAuth } from '../../components/auth/RequireAuth';
 
 export default function OrderConfirmationPage() {
+  return (
+    <StoreLayout>
+      <RequireAuth message="Inicia sesión para ver tu pedido">
+        <OrderConfirmationContent />
+      </RequireAuth>
+    </StoreLayout>
+  );
+}
+
+function OrderConfirmationContent() {
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
   const [order, setOrder] = useState<any>(null);
@@ -28,7 +40,8 @@ export default function OrderConfirmationPage() {
       setPaymentStatus(result.status);
 
       if (result.status === 'APPROVED' || result.status === 'DECLINED') {
-        const updatedOrder = await ordersAPI.getById(orderId!);
+        clearCheckoutAttempt(orderId!);
+        const updatedOrder = await ordersAPI.getForCustomer(orderId!);
         setOrder(updatedOrder);
         if (result.status === 'APPROVED') {
           clearCart();
@@ -45,33 +58,44 @@ export default function OrderConfirmationPage() {
     if (!orderId) return;
 
     let pollInterval: ReturnType<typeof setInterval> | null = null;
+    let active = true;
+    let checking = false;
 
     async function loadOrder() {
       try {
-        let orderData = await ordersAPI.getById(orderId!);
+        let orderData = await ordersAPI.getForCustomer(orderId!);
         setOrder(orderData);
 
         if (orderData.status === 'PROCESSING' || orderData.status === 'DELIVERED') {
+          clearCheckoutAttempt(orderId!);
           clearCart();
           setPaymentStatus('APPROVED');
         } else if (orderData.status === 'PENDING' && orderData.payments?.some((p: any) => p.status === 'PENDING' && p.method === 'GETNET')) {
           orderData = await pollPaymentStatus(orderData);
 
           // If still pending after first check, poll every 5 seconds for up to 60 seconds
-          if (orderData.status === 'PENDING') {
+          if (active && orderData.status === 'PENDING') {
             let attempts = 0;
             pollInterval = setInterval(async () => {
+              if (checking) return;
               attempts++;
               if (attempts >= 12) {
                 if (pollInterval) clearInterval(pollInterval);
                 return;
               }
-              const updated = await pollPaymentStatus(orderData);
-              if (updated.status !== 'PENDING') {
-                if (pollInterval) clearInterval(pollInterval);
+              checking = true;
+              try {
+                const updated = await pollPaymentStatus(orderData);
+                if (updated.status !== 'PENDING') {
+                  if (pollInterval) clearInterval(pollInterval);
+                }
+              } finally {
+                checking = false;
               }
             }, 5000);
           }
+        } else if (orderData.status === 'CANCELLED') {
+          clearCheckoutAttempt(orderId!);
         }
       } catch (err) {
         console.error('Error al cargar pedido:', err);
@@ -83,19 +107,22 @@ export default function OrderConfirmationPage() {
     loadOrder();
 
     return () => {
+      active = false;
       if (pollInterval) clearInterval(pollInterval);
     };
   }, [orderId, clearCart, pollPaymentStatus]);
 
   if (isLoading) {
     return (
-      <StoreLayout>
         <div className="flex flex-col items-center justify-center h-64 gap-3">
           <Loader2 className="w-8 h-8 animate-spin text-primary" />
           <p className="text-sm text-muted-foreground">Verificando estado del pago...</p>
         </div>
-      </StoreLayout>
     );
+  }
+
+  if (!order) {
+    return <p className="text-center text-muted-foreground py-12">No pudimos cargar el pedido. Verifica tu cuenta o contacta a la tienda.</p>;
   }
 
   const orderNumber = order?.orderNumber || 'N/A';
@@ -128,7 +155,6 @@ export default function OrderConfirmationPage() {
     (pendingPayment.method === 'CASH' || pendingPayment.method === 'TRANSFER');
 
   return (
-    <StoreLayout>
       <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <Card className="text-center">
           <CardContent>
@@ -284,6 +310,5 @@ export default function OrderConfirmationPage() {
           </CardContent>
         </Card>
       </div>
-    </StoreLayout>
   );
 }

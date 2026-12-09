@@ -1,11 +1,14 @@
 import { Router } from 'express';
 import crypto from 'crypto';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../index.js';
-import { authenticate, optionalAuth, requireRole, AuthRequest } from '../middleware/auth.js';
+import { authenticate, requireRole, AuthRequest } from '../middleware/auth.js';
 import { sendOrderStatusEmail } from '../lib/emailService.js';
+import { canAccessOrder } from '../lib/orderAccess.js';
 import {
   extractGetnetDiagnostics,
   resolveGetnetStatuses,
+  type GetnetDiagnostics,
 } from '../lib/getnetPaymentDiagnostics.js';
 
 const router = Router();
@@ -61,49 +64,58 @@ async function recordGetnetLog(context: GetnetLogContext): Promise<void> {
   }
 }
 
+async function moveOrderStatus(tx: Prisma.TransactionClient, orderId: string, nextStatus: 'PROCESSING' | 'CANCELLED' | 'PENDING') {
+  if (nextStatus === 'PENDING') return false;
+  const updated = await tx.order.updateMany({
+    where: { id: orderId, status: 'PENDING' },
+    data: { status: nextStatus },
+  });
+  if (!updated.count) return false;
+
+  if (nextStatus === 'CANCELLED') {
+    const items = await tx.orderItem.findMany({
+      where: { orderId },
+      include: { product: { select: { isPresale: true } } },
+    });
+    for (const item of items) {
+      if (!item.product.isPresale) {
+        await tx.product.update({
+          where: { id: item.productId },
+          data: { stock: { increment: item.quantity } },
+        });
+      }
+    }
+  }
+  return true;
+}
+
 async function updateOrderStatusWithStock(orderId: string, nextStatus: 'PROCESSING' | 'CANCELLED' | 'PENDING') {
-  if (nextStatus === 'PENDING') return;
+  const changed = await prisma.$transaction(tx => moveOrderStatus(tx, orderId, nextStatus));
+  if (changed && nextStatus === 'PROCESSING') await notifyOrderProcessing(orderId);
+}
 
-  if (nextStatus !== 'CANCELLED') {
-    const previousOrder = await prisma.order.findUnique({
-      where: { id: orderId },
-      select: { status: true },
+async function applyGetnetResult(paymentId: string, orderId: string, diagnostics: GetnetDiagnostics, cardBrand: unknown) {
+  if (!diagnostics.gatewayStatus) throw new Error('Getnet response did not include a payment status');
+  const { paymentStatus, orderStatus } = resolveGetnetStatuses(diagnostics.gatewayStatus);
+  const result = await prisma.$transaction(async (tx) => {
+    const updated = await tx.payment.updateMany({
+      where: { id: paymentId, status: 'PENDING' },
+      data: {
+        status: paymentStatus,
+        cardBrand: typeof cardBrand === 'string' ? cardBrand : null,
+        paidAt: paymentStatus === 'APPROVED' ? new Date() : null,
+        getnetStatus: diagnostics.gatewayStatus,
+        getnetResponseCode: diagnostics.responseCode,
+        getnetResponseMessage: diagnostics.responseMessage,
+      },
     });
-
-    await prisma.order.update({
-      where: { id: orderId },
-      data: { status: nextStatus },
-    });
-
-    if (nextStatus === 'PROCESSING' && previousOrder?.status !== 'PROCESSING') {
-      await notifyOrderProcessing(orderId);
-    }
-
-    return;
-  }
-
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
-    include: { items: true },
+    const orderChanged = updated.count ? await moveOrderStatus(tx, orderId, orderStatus) : false;
+    const payment = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
+    const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
+    return { payment, order, changed: updated.count > 0, orderChanged };
   });
-
-  if (!order || order.status === 'CANCELLED') {
-    return;
-  }
-
-  await prisma.$transaction(async (tx) => {
-    for (const item of order.items) {
-      await tx.product.update({
-        where: { id: item.productId },
-        data: { stock: { increment: item.quantity } },
-      });
-    }
-
-    await tx.order.update({
-      where: { id: orderId },
-      data: { status: 'CANCELLED' },
-    });
-  });
+  if (result.orderChanged && orderStatus === 'PROCESSING') await notifyOrderProcessing(orderId);
+  return result;
 }
 // Generate PlacetoPay auth object
 function generatePlacetoPayAuth() {
@@ -208,7 +220,7 @@ async function notifyOrderProcessing(orderId: string): Promise<void> {
 }
 
 // Unified checkout endpoint - routes to dev auto-approve or Getnet Chile
-router.post('/checkout', optionalAuth, async (req: AuthRequest, res) => {
+router.post('/checkout', authenticate, async (req: AuthRequest, res) => {
   let logContext: GetnetLogContext | null = null;
   try {
     const { orderId, paymentMethod } = req.body;
@@ -223,7 +235,14 @@ router.post('/checkout', optionalAuth, async (req: AuthRequest, res) => {
     if (!order) {
       return res.status(404).json({ error: 'Order not found' });
     }
+    if (!canAccessOrder(req.user, order)) {
+      return res.status(403).json({ error: 'Access denied' });
+    }
     logContext = { orderId: order.id, orderNumber: order.orderNumber, event: 'SESSION_CREATE_ERROR' };
+
+    if (order.status !== 'PENDING') {
+      return res.status(409).json({ error: 'La orden ya no está pendiente' });
+    }
 
     if (normalizedPaymentMethod === 'CASH' || normalizedPaymentMethod === 'TRANSFER') {
       const existingPayment = await prisma.payment.findFirst({
@@ -261,6 +280,9 @@ router.post('/checkout', optionalAuth, async (req: AuthRequest, res) => {
 
     // Auto-approve only when NO Getnet credentials are configured
     if (!GETNET_LOGIN) {
+      if (process.env.NODE_ENV !== 'development' && process.env.NODE_ENV !== 'test') {
+        return res.status(503).json({ error: 'Pagos temporalmente no disponibles' });
+      }
       const payment = await prisma.payment.create({
         data: {
           orderId: order.id,
@@ -287,11 +309,69 @@ router.post('/checkout', optionalAuth, async (req: AuthRequest, res) => {
       });
     }
 
+    if (!GETNET_TRANKEY) {
+      return res.status(503).json({ error: 'Pagos temporalmente no disponibles' });
+    }
+
+    let frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+    const origin = req.get('origin');
+    try {
+      const configured = new URL(frontendUrl);
+      if (origin) {
+        try {
+          const requested = new URL(origin);
+          if (requested.origin === origin && requested.protocol === configured.protocol &&
+              requested.port === configured.port &&
+              (requested.hostname === configured.hostname || requested.hostname === `www.${configured.hostname}`)) {
+            frontendUrl = requested.origin;
+          }
+        } catch {
+          frontendUrl = configured.origin;
+        }
+      }
+    } catch {
+      return res.status(503).json({ error: 'Pagos temporalmente no disponibles' });
+    }
+
+    const existingPayment = await prisma.payment.findFirst({
+      where: { orderId: order.id, method: 'GETNET' },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (existingPayment) {
+      if (existingPayment.status === 'PENDING' && existingPayment.getnetPaymentId && existingPayment.getnetCheckoutUrl) {
+        return res.json({
+          paymentId: existingPayment.id,
+          checkoutUrl: existingPayment.getnetCheckoutUrl,
+          requestId: existingPayment.getnetPaymentId,
+          status: existingPayment.status,
+          mode: 'getnet',
+        });
+      }
+      return res.status(409).json({ error: 'El pago está en revisión. Contacta a la tienda antes de intentar nuevamente.' });
+    }
+
+    let payment;
+    try {
+      payment = await prisma.payment.create({
+        data: {
+          id: order.id,
+          orderId: order.id,
+          method: 'GETNET',
+          status: 'PENDING',
+          amount: Math.round(parseFloat(order.total.toString())),
+        },
+      });
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
+        return res.status(409).json({ error: 'La sesión de pago ya está siendo creada. Intenta nuevamente en unos segundos.' });
+      }
+      throw error;
+    }
+
     // Getnet Chile (PlacetoPay) Web Checkout
     const total = Math.round(parseFloat(order.total.toString()));
     const expiration = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(); // 2 hours
 
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
     const apiUrl = process.env.API_URL || 'http://localhost:3001';
 
     const sessionData = {
@@ -329,6 +409,7 @@ router.post('/checkout', optionalAuth, async (req: AuthRequest, res) => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(sessionData),
+      signal: AbortSignal.timeout(20000),
     });
 
     const sessionResponse: unknown = await response.json();
@@ -353,16 +434,13 @@ router.post('/checkout', optionalAuth, async (req: AuthRequest, res) => {
         diagnostics.responseMessage,
       ].filter(Boolean).join(': ');
       return res.status(502).json({
-        error: reason ? `Getnet no pudo iniciar el pago. ${reason}` : 'Getnet no pudo iniciar el pago. Intenta nuevamente.',
+        error: reason ? `Getnet no pudo iniciar el pago. ${reason}` : 'No se pudo confirmar la sesión de pago. Contacta a la tienda antes de intentar nuevamente.',
       });
     }
 
-    const payment = await prisma.payment.create({
+    payment = await prisma.payment.update({
+      where: { id: payment.id },
       data: {
-        orderId: order.id,
-        method: 'GETNET',
-        status: 'PENDING',
-        amount: total,
         getnetPaymentId: String(session.requestId),
         getnetCheckoutUrl: session.processUrl,
       },
@@ -386,12 +464,12 @@ router.post('/checkout', optionalAuth, async (req: AuthRequest, res) => {
         errorMessage: error instanceof Error ? error.message : String(error),
       });
     }
-    res.status(500).json({ error: 'Failed to process checkout' });
+    res.status(500).json({ error: 'No se pudo confirmar la sesión de pago. Contacta a la tienda antes de intentar nuevamente.' });
   }
 });
 
 // Query Getnet session status (used after user returns from payment page)
-router.post('/getnet/query', optionalAuth, async (req: AuthRequest, res) => {
+router.post('/getnet/query', authenticate, async (req: AuthRequest, res) => {
   let logContext: GetnetLogContext | null = null;
   try {
     const { requestId, paymentId } = req.body;
@@ -416,8 +494,12 @@ router.post('/getnet/query', optionalAuth, async (req: AuthRequest, res) => {
     // Find associated order
     const order = await prisma.order.findUnique({
       where: { id: payment.orderId },
-      select: { orderNumber: true, status: true },
+      select: { orderNumber: true, status: true, userId: true },
     });
+
+    if (!order || !canAccessOrder(req.user, order)) {
+      return res.status(403).json({ error: 'Access denied' });
+    }
 
     if (!isCardMethod((payment.method || '').toUpperCase()) || !payment.getnetPaymentId) {
       return res.json({
@@ -465,6 +547,7 @@ router.post('/getnet/query', optionalAuth, async (req: AuthRequest, res) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ auth: generatePlacetoPayAuth() }),
+        signal: AbortSignal.timeout(20000),
       }
     );
 
@@ -475,8 +558,6 @@ router.post('/getnet/query', optionalAuth, async (req: AuthRequest, res) => {
       throw new Error(`Getnet session query returned HTTP ${queryResponse.status}`);
     }
 
-    const { paymentStatus, orderStatus } = resolveGetnetStatuses(diagnostics.gatewayStatus);
-
     // Extract card info from Getnet response if available
     const session = sessionStatus !== null && typeof sessionStatus === 'object'
       ? sessionStatus as Record<string, unknown>
@@ -484,45 +565,28 @@ router.post('/getnet/query', optionalAuth, async (req: AuthRequest, res) => {
     const txn = Array.isArray(session.payment) && session.payment[0] !== null && typeof session.payment[0] === 'object'
       ? session.payment[0] as Record<string, unknown>
       : null;
-    const cardBrand = txn?.franchise || null;
-    const cardLast4 = typeof txn?.issuerName === 'string' ? txn.issuerName : null;
+    const result = await applyGetnetResult(payment.id, payment.orderId, diagnostics, txn?.franchise);
+    const paymentStatus = result.payment.status;
 
-    // Update payment record
-    await prisma.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: paymentStatus,
-        cardBrand: typeof cardBrand === 'string' ? cardBrand : null,
-        cardLast4,
-        paidAt: paymentStatus === 'APPROVED' ? new Date() : null,
-        getnetStatus: diagnostics.gatewayStatus,
-        getnetResponseCode: diagnostics.responseCode,
-        getnetResponseMessage: diagnostics.responseMessage,
-      },
-    });
-
-    if (
+    if (result.changed && (
       paymentStatus !== 'PENDING' ||
       !diagnostics.gatewayStatus ||
       !['PENDING', 'PENDING_VALIDATION'].includes(diagnostics.gatewayStatus.toUpperCase())
-    ) {
+    )) {
       await recordGetnetLog({
         ...logContext,
         event: paymentStatus === 'DECLINED' ? 'PAYMENT_REJECTED' : paymentStatus === 'APPROVED' ? 'PAYMENT_APPROVED' : 'UNRECOGNIZED_STATUS',
       });
     }
 
-    // Update order status and return stock when payment gets cancelled/declined
-    await updateOrderStatusWithStock(payment.orderId, orderStatus);
-
     res.json({
       id: payment.id,
       status: paymentStatus,
       orderId: payment.orderId,
-      orderStatus,
-      getnetStatus: diagnostics.gatewayStatus,
-      responseCode: diagnostics.responseCode,
-      responseMessage: diagnostics.responseMessage,
+      orderStatus: result.order.status,
+      getnetStatus: result.payment.getnetStatus,
+      responseCode: result.payment.getnetResponseCode,
+      responseMessage: result.payment.getnetResponseMessage,
     });
   } catch (error) {
     console.error('Getnet query error:', error);
@@ -541,7 +605,7 @@ router.post('/getnet/query', optionalAuth, async (req: AuthRequest, res) => {
 router.post('/getnet/callback', async (req, res) => {
   let logContext: GetnetLogContext | null = null;
   try {
-    const { requestId, status } = req.body;
+    const { requestId } = req.body;
 
     if (!requestId) {
       await recordGetnetLog({
@@ -563,7 +627,7 @@ router.post('/getnet/callback', async (req, res) => {
         ...logContext,
         errorMessage: 'Payment not found for Getnet callback',
       });
-      return res.status(404).json({ error: 'Payment not found' });
+      return res.status(503).json({ error: 'Payment not ready' });
     }
     const order = await prisma.order.findUnique({
       where: { id: payment.orderId },
@@ -584,6 +648,7 @@ router.post('/getnet/callback', async (req, res) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ auth: generatePlacetoPayAuth() }),
+        signal: AbortSignal.timeout(20000),
       }
     );
 
@@ -591,50 +656,29 @@ router.post('/getnet/callback', async (req, res) => {
     const session = sessionStatus !== null && typeof sessionStatus === 'object'
       ? sessionStatus as Record<string, unknown>
       : {};
-    const fallbackStatus = status !== null && typeof status === 'object'
-      ? status as Record<string, unknown>
-      : null;
-    const mergedStatus = {
-      ...session,
-      status: session.status ?? fallbackStatus,
-    };
-    const diagnostics = extractGetnetDiagnostics(mergedStatus);
+    const diagnostics = extractGetnetDiagnostics(session);
     logContext = { ...logContext, ...diagnostics };
     if (!queryResponse.ok) {
       throw new Error(`Getnet callback query returned HTTP ${queryResponse.status}`);
     }
 
-    const { paymentStatus, orderStatus } = resolveGetnetStatuses(diagnostics.gatewayStatus);
-
     const txn = Array.isArray(session.payment) && session.payment[0] !== null && typeof session.payment[0] === 'object'
       ? session.payment[0] as Record<string, unknown>
       : null;
 
-    await prisma.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: paymentStatus,
-        cardBrand: typeof txn?.franchise === 'string' ? txn.franchise : null,
-        cardLast4: typeof txn?.issuerName === 'string' ? txn.issuerName : null,
-        paidAt: paymentStatus === 'APPROVED' ? new Date() : null,
-        getnetStatus: diagnostics.gatewayStatus,
-        getnetResponseCode: diagnostics.responseCode,
-        getnetResponseMessage: diagnostics.responseMessage,
-      },
-    });
+    const result = await applyGetnetResult(payment.id, payment.orderId, diagnostics, txn?.franchise);
+    const paymentStatus = result.payment.status;
 
-    if (
+    if (result.changed && (
       paymentStatus !== 'PENDING' ||
       !diagnostics.gatewayStatus ||
       !['PENDING', 'PENDING_VALIDATION'].includes(diagnostics.gatewayStatus.toUpperCase())
-    ) {
+    )) {
       await recordGetnetLog({
         ...logContext,
         event: paymentStatus === 'DECLINED' ? 'PAYMENT_REJECTED' : paymentStatus === 'APPROVED' ? 'PAYMENT_APPROVED' : 'UNRECOGNIZED_STATUS',
       });
     }
-
-    await updateOrderStatusWithStock(payment.orderId, orderStatus);
 
     res.json({ received: true });
   } catch (error) {
@@ -657,13 +701,17 @@ router.get('/:paymentId/status', authenticate, async (req: AuthRequest, res) => 
       where: { id: req.params.paymentId as string },
       include: {
         order: {
-          select: { orderNumber: true, status: true },
+          select: { orderNumber: true, status: true, userId: true },
         },
       },
     });
 
     if (!payment) {
       return res.status(404).json({ error: 'Payment not found' });
+    }
+
+    if (!canAccessOrder(req.user, payment.order)) {
+      return res.status(403).json({ error: 'Access denied' });
     }
 
     res.json({
@@ -674,7 +722,7 @@ router.get('/:paymentId/status', authenticate, async (req: AuthRequest, res) => 
       cardLast4: payment.cardLast4,
       cardBrand: payment.cardBrand,
       paidAt: payment.paidAt,
-      order: payment.order,
+      order: { orderNumber: payment.order.orderNumber, status: payment.order.status },
     });
   } catch (error) {
     console.error('Get payment status error:', error);

@@ -723,6 +723,8 @@ export const ordersAPI = {
 
   getById: (id: string) => fetchAPI<Order>(`/orders/${id}`, undefined, 'admin'),
 
+  getForCustomer: (id: string) => fetchAPI<Order>(`/orders/${id}`, undefined, 'customer'),
+
   updateTracking: (id: string, data: { trackingNumber: string; shippingCompany: string }) =>
     fetchAPI<Order>(`/orders/${id}/tracking`, {
       method: 'PATCH',
@@ -752,6 +754,7 @@ export const ordersAPI = {
     };
     paymentMethod?: 'credit' | 'debit' | 'cash' | 'transfer';
     notes?: string;
+    checkoutId?: string;
   }) =>
     fetchAPI<Order>('/orders', {
       method: 'POST',

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router';
 import { StoreLayout } from '../../components/layout/StoreLayout';
 import { CheckoutSummary } from '../../components/store/CheckoutSummary';
@@ -12,6 +12,7 @@ import { ordersAPI, paymentsAPI, addressesAPI, productsAPI, presaleAPI, type Add
 import { getDiscountedPrice, getProductBasePrice, getProductDiscountPercent } from '../../lib/productPricing';
 import { useAuth } from '../../contexts/AuthContext';
 import { RequireAuth } from '../../components/auth/RequireAuth';
+import { clearCheckoutAttempt, getCheckoutAttempt } from '../../lib/checkoutAttempt';
 
 type PaymentMethodType = NonNullable<Parameters<typeof paymentsAPI.checkout>[1]>;
 
@@ -189,6 +190,7 @@ function CheckoutForm() {
   const { user } = useAuth();
   const [step, setStep] = useState<'shipping' | 'payment' | 'review'>('shipping');
   const [isProcessing, setIsProcessing] = useState(false);
+  const processingRef = useRef(false);
   const [checkoutCompleted, setCheckoutCompleted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cartStale, setCartStale] = useState(false);
@@ -418,12 +420,14 @@ function CheckoutForm() {
   };
 
   const handlePlaceOrder = async () => {
+    if (processingRef.current) return;
     if (cartItems.length === 0) return;
     if (cartItems.some((item) => !Number.isInteger(item.quantity) || item.quantity <= 0)) {
       setError('Hay productos con una cantidad inválida. Vuelve al carrito y elimínalos antes de intentar nuevamente.');
       return;
     }
 
+    processingRef.current = true;
     setIsProcessing(true);
     setError(null);
 
@@ -453,10 +457,11 @@ function CheckoutForm() {
           isDefault: savedAddresses.length === 0,
         });
         setSavedAddresses((prev) => [createdAddress, ...prev.filter((item) => item.id !== createdAddress.id)]);
+        setSelectedAddressId(createdAddress.id);
         addressId = createdAddress.id;
       }
 
-      const order = await ordersAPI.create({
+      const orderData = {
         items: cartItems.map(item => ({
           productId: item.productId,
           quantity: item.quantity,
@@ -479,13 +484,16 @@ function CheckoutForm() {
         } : {}),
         paymentMethod,
         notes: deliveryNotes,
-      });
+      };
+      const checkoutId = await getCheckoutAttempt({ userId: user?.id, ...orderData });
+      const order = await ordersAPI.create({ ...orderData, checkoutId });
       
       const payment = await paymentsAPI.checkout(order.id, paymentMethod);
       
       if (payment.checkoutUrl) {
         window.location.href = payment.checkoutUrl;
       } else {
+        clearCheckoutAttempt(order.id);
         setCheckoutCompleted(true);
         clearCart();
         navigate(`/store/order-confirmation?orderId=${order.id}`);
@@ -512,6 +520,7 @@ function CheckoutForm() {
         setError(msg || 'Error al procesar el pedido. Intenta de nuevo.');
       }
     } finally {
+      processingRef.current = false;
       setIsProcessing(false);
     }
   };
