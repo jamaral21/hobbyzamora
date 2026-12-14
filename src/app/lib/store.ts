@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 import { cartAPI, CartItem, Product } from '../lib/api';
 import { getCustomerToken } from './authStorage';
 import { getDiscountedPrice, getProductBasePrice, getProductDiscountPercent } from './productPricing';
@@ -174,99 +174,146 @@ export const useCartStore = create<CartState>()(
 );
 
 // POS Cart Store (separate from customer cart)
-interface POSCartItem {
+export interface POSCartItem {
   id: string;
   productId: string;
+  variantId: string | null;
   name: string;
   price: number;
+  originalPrice: number;
+  listPrice: number;
+  floorPrice: number;
+  marketPrice?: number | null;
+  marketPriceClp?: number | null;
+  marketCurrency?: string | null;
+  marketUpdatedAt?: string | null;
+  finalPrice?: number;
+  reason?: 'Cliente frecuente' | 'Volumen' | 'Condición' | 'Competencia' | 'Otro' | null;
   quantity: number;
   sku: string;
   image?: string;
+  variantLabel?: string;
+}
+
+export interface POSTradeIn {
+  id: string;
+  kind: string;
+  name: string;
+  value: number;
+  destination: 'inventory' | 'personal';
+  resalePrice?: number;
+  photoUrl?: string;
+}
+
+export interface POSPayments {
+  cash: number;
+  card: number;
+  transfer: number;
 }
 
 interface POSCartState {
   items: POSCartItem[];
+  tradeIns: POSTradeIn[];
+  payments: POSPayments;
+  isConventionSale: boolean;
+  negotiationItemId: string | null;
   
   addItem: (product: Product) => void;
+  addPOSItem: (item: POSCartItem) => void;
   updateQuantity: (id: string, quantity: number) => void;
+  updatePOSItem: (id: string, updates: Partial<POSCartItem>) => void;
   removeItem: (id: string) => void;
+  removePOSItem: (id: string) => void;
   clearCart: () => void;
+  setTradeIns: (tradeIns: POSTradeIn[]) => void;
+  setPayments: (payments: POSPayments) => void;
+  setConventionSale: (enabled: boolean) => void;
+  setNegotiationItemId: (id: string | null) => void;
   
   getSubtotal: () => number;
   getTotal: () => number; // With tax
   getItemCount: () => number;
 }
 
-export const usePOSCartStore = create<POSCartState>((set, get) => ({
-  items: [],
+export const usePOSCartStore = create<POSCartState>()(
+  persist(
+    (set, get) => ({
+      items: [],
+      tradeIns: [],
+      payments: { cash: 0, card: 0, transfer: 0 },
+      isConventionSale: false,
+      negotiationItemId: null,
 
-  addItem: (product) => {
-    set((state) => {
-      const existingIndex = state.items.findIndex(
-        (item) => item.productId === product.id
-      );
+      addItem: (product) => {
+        const price = Number(product.price);
+        get().addPOSItem({
+          id: product.id,
+          productId: product.id,
+          variantId: null,
+          name: product.name,
+          price,
+          originalPrice: price,
+          listPrice: price,
+          floorPrice: 0,
+          discountPercent: 0,
+          quantity: 1,
+          sku: product.sku,
+          image: product.images[0],
+        });
+      },
 
-      if (existingIndex >= 0) {
-        const newItems = [...state.items];
-        newItems[existingIndex] = {
-          ...newItems[existingIndex],
-          quantity: newItems[existingIndex].quantity + 1,
-        };
-        return { items: newItems };
-      }
+      addPOSItem: (item) => set((state) => {
+        const existing = state.items.find((current) => current.id === item.id);
+        if (existing) {
+          return { items: state.items.map((current) => current.id === item.id
+            ? { ...current, quantity: current.quantity + item.quantity }
+            : current) };
+        }
+        return { items: [...state.items, item] };
+      }),
 
-      return {
-        items: [
-          ...state.items,
-          {
-            id: product.id,
-            productId: product.id,
-            name: product.name,
-            price: product.price,
-            quantity: 1,
-            sku: product.sku,
-            image: product.images[0],
-          },
-        ],
-      };
-    });
-  },
+      updateQuantity: (id, quantity) => set((state) => ({
+        items: quantity <= 0
+          ? state.items.filter((item) => item.id !== id)
+          : state.items.map((item) => item.id === id ? { ...item, quantity } : item),
+      })),
 
-  updateQuantity: (id, quantity) => {
-    set((state) => {
-      if (quantity <= 0) {
-        return { items: state.items.filter((item) => item.id !== id) };
-      }
-      return {
-        items: state.items.map((item) =>
-          item.id === id ? { ...item, quantity } : item
-        ),
-      };
-    });
-  },
+      updatePOSItem: (id, updates) => set((state) => ({
+        items: state.items.map((item) => item.id === id ? { ...item, ...updates } : item),
+      })),
 
-  removeItem: (id) => {
-    set((state) => ({
-      items: state.items.filter((item) => item.id !== id),
-    }));
-  },
+      removeItem: (id) => set((state) => ({ items: state.items.filter((item) => item.id !== id) })),
+      removePOSItem: (id) => set((state) => ({
+        items: state.items.filter((item) => item.id !== id),
+        negotiationItemId: state.negotiationItemId === id ? null : state.negotiationItemId,
+        isConventionSale: state.items.length <= 1 ? false : state.isConventionSale,
+      })),
+      clearCart: () => set({
+        items: [],
+        tradeIns: [],
+        payments: { cash: 0, card: 0, transfer: 0 },
+        isConventionSale: false,
+        negotiationItemId: null,
+      }),
+      setTradeIns: (tradeIns) => set({ tradeIns }),
+      setPayments: (payments) => set({ payments }),
+      setConventionSale: (isConventionSale) => set({ isConventionSale }),
+      setNegotiationItemId: (negotiationItemId) => set({ negotiationItemId }),
 
-  clearCart: () => {
-    set({ items: [] });
-  },
-
-  getSubtotal: () => {
-    const { items } = get();
-    return items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  },
-
-  getTotal: () => {
-    // POS: Tax already included in displayed prices
-    return get().getSubtotal();
-  },
-
-  getItemCount: () => {
-    const { items } = get();
-    return items.reduce((sum, item) => sum + item.quantity, 0);
-  },
-}));
+      getSubtotal: () => get().items.reduce((sum, item) => sum + item.price * item.quantity, 0),
+      getTotal: () => get().getSubtotal(),
+      getItemCount: () => get().items.reduce((sum, item) => sum + item.quantity, 0),
+    }),
+    {
+      name: 'hobbyzamora-pos-cart',
+      storage: createJSONStorage(() => sessionStorage),
+      partialize: (state) => ({
+        items: state.items,
+        tradeIns: state.tradeIns,
+        payments: state.payments,
+        isConventionSale: state.isConventionSale,
+        negotiationItemId: state.negotiationItemId,
+      }),
+    },
+  ),
+);

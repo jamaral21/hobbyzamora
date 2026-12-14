@@ -1,0 +1,222 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import POSPage from './POSPage';
+import { usePOSCartStore } from '../../lib/store';
+import { tradeInAPI, type TradeInSettings } from '../../lib/api';
+
+vi.mock('../../hooks/useData', () => ({
+  usePOSProducts: () => ({ data: [], isLoading: false, error: null, refetch: vi.fn() }),
+  useCustomers: () => ({ data: [], isLoading: false, refetch: vi.fn() }),
+  useMutation: () => ({ mutate: vi.fn(), isLoading: false }),
+}));
+
+const appraisalSettings: TradeInSettings = {
+  usdClpRate: 1000,
+  tcgTradeInPercent: 70,
+  tcgHighStockTradeInPercent: 60,
+  highStockThreshold: 3,
+  tcgConditionPercentages: { NM: 100, LP: 85, MP: 70, HP: 50, DMG: 30 },
+  storeConditionPercentages: { SEALED: 100, OPENED_COMPLETE: 70, INCOMPLETE: 40 },
+  storeTradeInPercent: 60,
+  roundingIncrement: 500,
+};
+
+function CurrentPath() {
+  const { pathname } = useLocation();
+  return <output data-testid="path">{pathname}</output>;
+}
+
+function renderPOS(path = '/pos/negociar') {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <CurrentPath />
+      <Routes>
+        <Route path="/pos/*" element={<POSPage />} />
+      </Routes>
+    </MemoryRouter>
+  );
+}
+
+describe('negociación de precios en el POS', () => {
+  beforeEach(() => {
+    vi.spyOn(tradeInAPI, 'getSettings').mockResolvedValue(appraisalSettings);
+    usePOSCartStore.getState().clearCart();
+    usePOSCartStore.getState().addPOSItem({
+      id: 'carta-1',
+      productId: 'carta-1',
+      variantId: null,
+      name: 'Carta de prueba',
+      sku: 'CARTA-1',
+      price: 10000,
+      originalPrice: 10000,
+      listPrice: 10000,
+      floorPrice: 6000,
+      discountPercent: 0,
+      quantity: 1,
+    });
+    usePOSCartStore.getState().setConventionSale(true);
+    usePOSCartStore.getState().setNegotiationItemId('carta-1');
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
+    usePOSCartStore.getState().clearCart();
+  });
+
+  it('aplica el precio y actualiza el saldo sin salir de la negociación', () => {
+    renderPOS();
+
+    fireEvent.change(screen.getByLabelText('Precio final en pesos chilenos'), { target: { value: '5000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Volumen' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar precio' }));
+
+    expect(screen.getByRole('button', { name: 'Aplicar precio' })).toBeTruthy();
+    expect(screen.getByText('Falta cobrar $5.000 · Agrega un pago o un intercambio')).toBeTruthy();
+    expect(usePOSCartStore.getState().negotiationItemId).toBe('carta-1');
+    expect(usePOSCartStore.getState().items[0]).toMatchObject({
+      price: 5000,
+      finalPrice: 5000,
+      listPrice: 10000,
+      reason: 'Volumen',
+    });
+  });
+
+  it('aplica el precio y vuelve al carrito en teléfono', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    renderPOS();
+
+    fireEvent.change(screen.getByLabelText('Precio final en pesos chilenos'), { target: { value: '7500' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar precio' }));
+
+    expect(screen.getByTestId('path').textContent).toBe('/pos');
+    expect(usePOSCartStore.getState().items[0]).toMatchObject({ price: 7500, finalPrice: 7500 });
+  });
+
+  it('abre el panel en modal y mantiene carrito y saldo visibles en tablet', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 800 });
+    renderPOS();
+
+    expect(document.querySelector('.backdrop-blur-sm')).toBeTruthy();
+    expect(screen.getByText('Pagos y saldo')).toBeTruthy();
+    expect(screen.getByLabelText('Precio final en pesos chilenos')).toBeTruthy();
+  });
+
+  it('muestra la negociación en un modal en tablet y conserva el balance detrás', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 800 });
+    renderPOS();
+
+    expect(document.querySelector('.backdrop-blur-sm')).toBeTruthy();
+    expect(screen.getByText('Pagos y saldo')).toBeTruthy();
+    expect(screen.getByLabelText('Precio final en pesos chilenos')).toBeTruthy();
+  });
+
+  it('iguala mercado convertido a CLP y marca una referencia de más de 24 horas', () => {
+    usePOSCartStore.getState().updatePOSItem('carta-1', {
+      marketPrice: 10,
+      marketPriceClp: 12000,
+      marketCurrency: 'USD',
+      marketUpdatedAt: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
+    });
+    renderPOS();
+
+    expect(screen.getByText('Mercado desactualizado')).toBeTruthy();
+    expect(screen.getByText('$12.000')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Igualar mercado' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar precio' }));
+    expect(usePOSCartStore.getState().items[0].price).toBe(12000);
+  });
+
+  it('restaura el precio de lista y limpia un borrador sin cerrar el panel', () => {
+    renderPOS();
+
+    fireEvent.change(screen.getByLabelText('Precio final en pesos chilenos'), { target: { value: '8000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Volumen' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Precio de lista' }));
+
+    expect((screen.getByLabelText('Precio final en pesos chilenos') as HTMLInputElement).value).toBe('10000');
+    expect(screen.getByRole('button', { name: 'Volumen' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Aplicar precio' })).toBeTruthy();
+    expect(usePOSCartStore.getState().items[0]).toMatchObject({ price: 10000, reason: null });
+  });
+
+  it('abre el selector en /pos y permite ir a negociar y volver sin perder la venta', () => {
+    renderPOS('/pos');
+
+    expect(screen.getByPlaceholderText('Buscar o escanear producto...')).toBeTruthy();
+    expect(screen.queryByText('Pagos y saldo')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Aplicar precio' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Terminar orden' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Negociar' }));
+    expect(screen.getByTestId('path').textContent).toBe('/pos/negociar');
+    expect(screen.getByRole('button', { name: 'Aplicar precio' })).toBeTruthy();
+    expect(screen.getByText('Pagos y saldo')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Volver al POS' }));
+    expect(screen.getByTestId('path').textContent).toBe('/pos');
+    expect(screen.getByPlaceholderText('Buscar o escanear producto...')).toBeTruthy();
+    expect(usePOSCartStore.getState().items).toHaveLength(1);
+  });
+
+  it('al volver al POS dirige una venta de convención al balance antes de confirmarla', () => {
+    renderPOS('/pos');
+    fireEvent.click(screen.getByRole('button', { name: 'Terminar orden' }));
+    expect(screen.getByTestId('path').textContent).toBe('/pos/convencion');
+    expect(screen.getByText('Pagos y saldo')).toBeTruthy();
+  });
+
+  it('agrega tasación al intercambio, recalcula el saldo y bloquea tarjeta mientras C2C está pendiente', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    renderPOS('/pos/convencion');
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Agregar artículo recibido' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Otra cosa' }));
+    expect(screen.getByRole('button', { name: 'Otra cosa' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.change(screen.getByLabelText('Descripción'), { target: { value: 'Reloj' } });
+    fireEvent.change(screen.getByLabelText('Categoría'), { target: { value: 'Reloj' } });
+    fireEvent.change(screen.getByLabelText('Oferta de intercambio en pesos chilenos'), { target: { value: '4000' } });
+    fireEvent.change(screen.getByLabelText(/Precio de venta estimado/), { target: { value: '7000' } });
+    expect((screen.getByLabelText('Descripción') as HTMLInputElement).value).toBe('Reloj');
+    expect((screen.getByLabelText('Oferta de intercambio en pesos chilenos') as HTMLInputElement).value).toBe('4000');
+    expect((screen.getByLabelText(/Precio de venta estimado/) as HTMLInputElement).value).toBe('7000');
+    expect((screen.getByLabelText('Descripción') as HTMLInputElement).value).toBe('Reloj');
+    expect((screen.getByLabelText('Oferta de intercambio en pesos chilenos') as HTMLInputElement).value).toBe('4000');
+    expect((screen.getByLabelText(/Precio de venta estimado/) as HTMLInputElement).value).toBe('7000');
+    const addButton = screen.getByRole('button', { name: /Agregar ·/ }) as HTMLButtonElement;
+    expect(addButton.disabled).toBe(false);
+    fireEvent.click(addButton);
+
+    expect(usePOSCartStore.getState().tradeIns).toHaveLength(1);
+    expect(screen.getByText('Falta cobrar $6.000 · Agrega un pago o un intercambio')).toBeTruthy();
+    expect((screen.getByLabelText('Monto de Tarjeta · Getnet') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Monto de Efectivo'), { target: { value: '6000' } });
+    expect(screen.getByText('Cuadrado: se puede confirmar')).toBeTruthy();
+  });
+
+  it('mantiene el checkout normal disponible desde el selector', () => {
+    usePOSCartStore.getState().setConventionSale(false);
+    renderPOS('/pos');
+    fireEvent.click(screen.getByRole('button', { name: 'Cobrar' }));
+    expect(screen.getByText('Método de Pago')).toBeTruthy();
+    expect(screen.getByTestId('path').textContent).toBe('/pos');
+  });
+
+  it('mantiene la negociación al recargar su ruta', () => {
+    const { unmount } = renderPOS('/pos/negociar');
+    unmount();
+    renderPOS('/pos/negociar');
+    expect(screen.getByTestId('path').textContent).toBe('/pos/negociar');
+    expect(screen.getByRole('button', { name: 'Aplicar precio' })).toBeTruthy();
+  });
+
+  it('vuelve al selector cuando se quita el último artículo', () => {
+    renderPOS();
+    fireEvent.click(screen.getByRole('button', { name: 'Quitar Carta de prueba' }));
+    expect(screen.getByTestId('path').textContent).toBe('/pos');
+    expect(screen.getByPlaceholderText('Buscar o escanear producto...')).toBeTruthy();
+  });
+});

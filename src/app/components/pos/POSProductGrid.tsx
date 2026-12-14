@@ -15,6 +15,7 @@ interface Product {
   images: string[];
   stock: number;
   isPresale?: boolean;
+  variants?: Array<{ id: string; qualityCode?: string | null; stock: number }>;
 }
 
 export interface POSProductGridProps {
@@ -62,7 +63,10 @@ export function POSProductGrid({ products, onSelect }: POSProductGridProps) {
   return (
     <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
       {products.map((product) => {
-        const outOfStock = !product.isPresale && product.stock <= 0;
+        const tcgVariants = (product.variants || []).filter((variant) => Boolean(variant.qualityCode));
+        const availableTcgStock = tcgVariants.reduce((sum, variant) => sum + variant.stock, 0);
+        const hasAvailableStock = product.stock > 0 || availableTcgStock > 0;
+        const outOfStock = !product.isPresale && !hasAvailableStock;
         const lowStock = !product.isPresale && product.stock > 0 && product.stock < 10;
         const discountPercent = getProductDiscountPercent(product);
         const discountedPrice = getDiscountedPrice(product.price, discountPercent);
@@ -102,6 +106,9 @@ export function POSProductGrid({ products, onSelect }: POSProductGridProps) {
               {product.category && (
                 <Badge variant="info" size="sm">{product.category}</Badge>
               )}
+              {tcgVariants.length > 0 && (
+                <Badge variant="default" size="sm">{tcgVariants.length} calidades</Badge>
+              )}
             </div>
             <div className="flex items-center justify-between gap-1">
               <span className="flex flex-col text-sm font-medium tabular-nums">
@@ -122,7 +129,7 @@ export function POSProductGrid({ products, onSelect }: POSProductGridProps) {
               <span className={`text-[10px] tabular-nums ${
                 outOfStock ? 'text-destructive' : lowStock ? 'text-[#ffab00]' : 'text-muted-foreground'
               }`}>
-                {product.isPresale ? 'Preventa' : `${product.stock} uds`}
+                {product.isPresale ? 'Preventa' : tcgVariants.length > 0 ? `${product.stock} base · ${availableTcgStock} variantes` : `${product.stock} uds`}
               </span>
             </div>
           </button>

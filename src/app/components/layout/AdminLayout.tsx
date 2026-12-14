@@ -46,7 +46,7 @@ function AdminLogin() {
   );
 }
 
-export function AdminLayout({ children }: { children: React.ReactNode }) {
+export function AdminAuthGate({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading, user } = useAdminAuth();
 
   if (isLoading) {
@@ -61,14 +61,20 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
     return <AdminLogin />;
   }
 
+  return <>{children}</>;
+}
+
+export function AdminLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="admin-surface flex h-screen bg-background overflow-hidden">
-      <AdminSidebar />
-      <main className="flex-1 overflow-y-auto">
-        <div className="max-w-7xl mx-auto p-4 pt-16 md:p-6">
-          {children}
-        </div>
-      </main>
-    </div>
+    <AdminAuthGate>
+      <div className="admin-surface flex h-screen bg-background overflow-hidden">
+        <AdminSidebar />
+        <main className="flex-1 overflow-y-auto">
+          <div className="max-w-7xl mx-auto p-4 pt-16 md:p-6">
+            {children}
+          </div>
+        </main>
+      </div>
+    </AdminAuthGate>
   );
 }

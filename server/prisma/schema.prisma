@@ -115,7 +115,17 @@ model ProductVariant {
   product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
   name      String
   options   String
-  sku       String?
+  sku       String?  @unique
+  barcode   String?  @unique
+  barcodeFormat String? @default("CODE128")
+  qualityCode String?
+  imageUrl String?
+  priceChartingId String?
+  marketProvider String?
+  marketExternalId String?
+  marketPrice Decimal?
+  marketCurrency String? @default("USD")
+  marketPriceUpdatedAt DateTime?
   price     Decimal?
   stock     Int      @default(0)
   // Solo para variantes de preventa: SEALED | OPENED y CASH | CARD
@@ -125,7 +135,23 @@ model ProductVariant {
   orderItems OrderItem[]
   cartItems  CartItem[]
 
+  @@unique([productId, qualityCode])
   @@map("product_variants")
+}
+
+model TcgMarketPriceHistory {
+  id           String   @id @default(uuid())
+  variantId    String
+  provider     String
+  externalId   String?
+  marketPrice  Decimal
+  currency     String
+  sourceStatus String   @default("MANUAL")
+  capturedAt   DateTime @default(now())
+
+  @@index([variantId, capturedAt])
+  @@index([provider, capturedAt])
+  @@map("tcg_market_price_history")
 }
 
 // ==================== INVENTORY (FIFO) ====================
@@ -187,6 +213,7 @@ model Order {
 
   status String @default("PENDING")
   source String @default("ONLINE")
+  origin String?
   notes  String?
   trackingNumber   String?
   shippingCompany  String?
@@ -199,6 +226,7 @@ model Order {
   items    OrderItem[]
   payments Payment[]
   reviews  Review[]
+  tradeIns TradeIn[]
 
   @@map("orders")
 }
@@ -218,8 +246,28 @@ model OrderItem {
   cost        Decimal
   quantity    Int
   variantName String?
+  listPrice   Decimal?
+  finalPrice  Decimal?
+  reason      String?
+  approvedBy  String?
 
   @@map("order_items")
+}
+
+model TradeIn {
+  id          String   @id @default(uuid())
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  kind        String
+  name        String
+  value       Decimal
+  destination String
+  resalePrice Decimal?
+  photoUrl    String?
+  createdAt   DateTime @default(now())
+
+  @@index([orderId])
+  @@map("trade_ins")
 }
 
 // ==================== PAYMENTS ====================

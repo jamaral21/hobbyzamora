@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { randomBytes } from 'crypto';
 import { prisma } from '../index.js';
-import { authenticate, requireRole, AuthRequest } from '../middleware/auth.js';
+import { authenticate, requireRole, optionalAuth, AuthRequest } from '../middleware/auth.js';
 import {
   sendOrderConfirmationEmail,
   sendOrderStatusEmail,
@@ -11,7 +11,6 @@ import {
 import { getPresaleUnavailableReason, getPresaleVariantLabel, getRequestedPresaleQuantity } from '../lib/presaleUtils.js';
 import { calculateProductPricing } from '../lib/productPricing.js';
 import { getChileDayRange } from '../lib/chileDate.js';
-import { canAccessOrder } from '../lib/orderAccess.js';
 
 const router = Router();
 
@@ -88,7 +87,7 @@ router.get('/', authenticate, requireRole('ADMIN', 'STAFF'), async (req, res) =>
     if (typeof paymentMethod === 'string' && paymentMethod) {
       const method = paymentMethod.toUpperCase();
       baseWhere.payments = {
-        some: { method: method === 'CARD' ? { in: ['CARD', 'GETNET', 'GETNET_POS'] } : method },
+        some: { method: method === 'CARD' ? { in: ['CARD', 'GETNET'] } : method },
       };
     }
 
@@ -227,7 +226,7 @@ router.get('/', authenticate, requireRole('ADMIN', 'STAFF'), async (req, res) =>
 });
 
 // Get single order
-router.get('/:id', authenticate, async (req: AuthRequest, res) => {
+router.get('/:id', optionalAuth, async (req: AuthRequest, res) => {
   try {
     const order = await prisma.order.findUnique({
       where: { id: req.params.id as string },
@@ -249,7 +248,8 @@ router.get('/:id', authenticate, async (req: AuthRequest, res) => {
       return res.status(404).json({ error: 'Order not found' });
     }
 
-    if (!canAccessOrder(req.user, order)) {
+    // Check access: authenticated customers can only see their own orders
+    if (req.user && req.user.role === 'CUSTOMER' && order.userId && order.userId !== req.user.id) {
       return res.status(403).json({ error: 'Access denied' });
     }
 
@@ -283,7 +283,7 @@ router.get('/:id', authenticate, async (req: AuthRequest, res) => {
 });
 
 // Create order (online checkout)
-router.post('/', authenticate, async (req: AuthRequest, res) => {
+router.post('/', optionalAuth, async (req: AuthRequest, res) => {
   try {
     const {
       items,
@@ -297,19 +297,7 @@ router.post('/', authenticate, async (req: AuthRequest, res) => {
       shippingAddress,
       paymentMethod,
       notes,
-      checkoutId,
     } = req.body;
-
-    if (checkoutId !== undefined && (typeof checkoutId !== 'string' || !UUID_REGEX.test(checkoutId))) {
-      return res.status(400).json({ error: 'Invalid checkout ID' });
-    }
-    if (checkoutId) {
-      const existing = await prisma.order.findUnique({ where: { id: checkoutId }, include: { items: true } });
-      if (existing) {
-        if (!canAccessOrder(req.user, existing)) return res.status(403).json({ error: 'Access denied' });
-        return res.json(existing);
-      }
-    }
 
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'No items in order' });
@@ -485,89 +473,84 @@ router.post('/', authenticate, async (req: AuthRequest, res) => {
     const total = subtotal + shippingCost - discount; // IVA ya incluido, no se suma
 
     // Create order
-    const order = await prisma.$transaction(async (tx) => {
-      const order = await tx.order.create({
-        data: {
-          ...(checkoutId ? { id: checkoutId } : {}),
-          orderNumber: generateOrderNumber(),
-          userId: req.user?.id || null,
-          customerName,
-          customerEmail,
-          customerPhone,
-          customerRut: customerRut || null,
-          addressId: savedAddress?.id || null,
-          deliveryMethod: deliveryMethod || null,
-          shippingStreet: savedAddress?.street || shippingAddress?.street,
-          shippingCity: savedAddress?.city || shippingAddress?.city,
-          shippingState: savedAddress?.state || shippingAddress?.state,
-          shippingZip: savedAddress?.zipCode || shippingAddress?.zipCode,
-          shippingCountry: savedAddress?.country || shippingAddress?.country,
-          subtotal,
-          tax,
-          shipping: shippingCost,
-          discount,
-          total,
-          status: 'PENDING',
-          source: 'ONLINE',
-          notes: notes || null,
-          items: {
-            create: orderItems,
-          },
+    const order = await prisma.order.create({
+      data: {
+        orderNumber: generateOrderNumber(),
+        userId: req.user?.id || null,
+        customerName,
+        customerEmail,
+        customerPhone,
+        customerRut: customerRut || null,
+        addressId: savedAddress?.id || null,
+        deliveryMethod: deliveryMethod || null,
+        shippingStreet: savedAddress?.street || shippingAddress?.street,
+        shippingCity: savedAddress?.city || shippingAddress?.city,
+        shippingState: savedAddress?.state || shippingAddress?.state,
+        shippingZip: savedAddress?.zipCode || shippingAddress?.zipCode,
+        shippingCountry: savedAddress?.country || shippingAddress?.country,
+        subtotal,
+        tax,
+        shipping: shippingCost,
+        discount,
+        total,
+        status: 'PENDING',
+        source: 'ONLINE',
+        notes: notes || null,
+        items: {
+          create: orderItems,
         },
-        include: {
-          items: true,
+      },
+      include: {
+        items: true,
+      },
+    });
+
+    const normalizedPaymentMethod =
+      typeof paymentMethod === 'string' ? paymentMethod.toUpperCase() : '';
+
+    if (normalizedPaymentMethod === 'TRANSFER' || normalizedPaymentMethod === 'CASH') {
+      await prisma.payment.create({
+        data: {
+          orderId: order.id,
+          method: normalizedPaymentMethod,
+          status: 'PENDING',
+          amount: total,
         },
       });
+    }
 
-      const normalizedPaymentMethod =
-        typeof paymentMethod === 'string' ? paymentMethod.toUpperCase() : '';
+    // Los métodos manuales (efectivo/transferencia) no tienen un flujo automático de
+    // rechazo, por lo que se confirman como pagados de inmediato. El pago con tarjeta
+    // se confirma más tarde (en notifyOrderProcessing) solo si Getnet lo aprueba, para
+    // no dejar la reserva marcada como PAID si el pago termina siendo rechazado.
+    const isManualPayment = normalizedPaymentMethod === 'TRANSFER' || normalizedPaymentMethod === 'CASH';
 
-      if (normalizedPaymentMethod === 'TRANSFER' || normalizedPaymentMethod === 'CASH') {
-        await tx.payment.create({
-          data: {
-            orderId: order.id,
-            method: normalizedPaymentMethod,
-            status: 'PENDING',
-            amount: total,
-          },
-        });
-      }
+    // Deduct stock / handle presale reservations
+    for (const item of orderItems) {
+      const product = await prisma.product.findUnique({ where: { id: item.productId }, select: { isPresale: true } });
+      if (product?.isPresale) {
+        const userId = req.user?.id;
 
-      // Los métodos manuales (efectivo/transferencia) no tienen un flujo automático de
-      // rechazo, por lo que se confirman como pagados de inmediato. El pago con tarjeta
-      // se confirma más tarde (en notifyOrderProcessing) solo si Getnet lo aprueba, para
-      // no dejar la reserva marcada como PAID si el pago termina siendo rechazado.
-      const isManualPayment = normalizedPaymentMethod === 'TRANSFER' || normalizedPaymentMethod === 'CASH';
-
-      // Deduct stock / handle presale reservations
-      for (const item of orderItems) {
-        const product = await tx.product.findUnique({ where: { id: item.productId }, select: { isPresale: true } });
-        if (product?.isPresale) {
-          const userId = req.user?.id;
-
-          if (userId && isManualPayment) {
-            await tx.presaleReservation.upsert({
-              where: { userId_productId_variantKey: { userId, productId: item.productId, variantKey: item.variantId || '' } },
-              update: {
-                status: 'PAID',
-                paidAt: new Date(),
-                cancelledAt: null,
-                cancellationReason: null,
-                cancelledBy: null,
-              },
-              create: { userId, productId: item.productId, variantKey: item.variantId || '', status: 'PAID', paidAt: new Date() },
-            });
-          }
-        } else {
-          await tx.product.update({
-            where: { id: item.productId },
-            data: { stock: { decrement: item.quantity } },
+        if (userId && isManualPayment) {
+          await prisma.presaleReservation.upsert({
+            where: { userId_productId_variantKey: { userId, productId: item.productId, variantKey: item.variantId || '' } },
+            update: {
+              status: 'PAID',
+              paidAt: new Date(),
+              cancelledAt: null,
+              cancellationReason: null,
+              cancelledBy: null,
+            },
+            create: { userId, productId: item.productId, variantKey: item.variantId || '', status: 'PAID', paidAt: new Date() },
           });
         }
+      } else {
+        await prisma.product.update({
+          where: { id: item.productId },
+          data: { stock: { decrement: item.quantity } },
+        });
       }
-
-      return order;
-    });
+    }
 
     const orderResponse = {
       ...order,

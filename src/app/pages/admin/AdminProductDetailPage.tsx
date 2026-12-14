@@ -102,6 +102,9 @@ export default function AdminProductDetailPage() {
             <span className="text-sm text-amber-300">
               Este producto está en estado <strong>{product.status}</strong> — no es visible para los clientes.
             </span>
+            <Link to={`/admin/products/${id}/tcg-variants`} className="ml-auto">
+              <Button size="sm" variant="outline">Variantes TCG</Button>
+            </Link>
             <Link to={`/admin/products`} className="ml-auto">
               <Button size="sm" variant="outline">
                 <Edit className="w-3.5 h-3.5 mr-1" />
@@ -156,6 +159,9 @@ export default function AdminProductDetailPage() {
                 </h1>
                 <p className="text-muted-foreground">{product.category}</p>
               </div>
+              <Link to={`/admin/products/${id}/tcg-variants`}>
+                <Button size="sm" variant="outline">Variantes TCG</Button>
+              </Link>
             </div>
 
             <div className="mb-6">

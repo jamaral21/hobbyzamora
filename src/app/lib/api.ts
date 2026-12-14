@@ -15,6 +15,7 @@ export interface Product {
   price: number;
   discountPercent?: number;
   cost: number;
+  floorPrice?: number;
   stock: number;
   initialStock: number;
   images: string[];
@@ -49,6 +50,12 @@ export interface ProductVariant {
   options: string[];
   stock: number;
   price?: number | null;
+  floorPrice?: number;
+  marketPrice?: number | null;
+  marketPriceClp?: number | null;
+  marketCurrency?: string | null;
+  marketUpdatedAt?: string | null;
+  priceChartingId?: string | null;
   condition?: 'SEALED' | 'OPENED' | null;
   paymentType?: 'CASH' | 'CARD' | null;
 }
@@ -89,6 +96,7 @@ export interface Order {
   total: number;
   status: 'PENDING' | 'PROCESSING' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED' | 'REFUNDED';
   source: 'ONLINE' | 'POS' | 'INSTAGRAM';
+  origin?: string | null;
   trackingNumber?: string | null;
   shippingCompany?: string | null;
   reviewToken?: string | null;
@@ -517,6 +525,115 @@ export const offersSectionAPI = {
     ),
 };
 
+  export interface TcgQualityConfigItem {
+    name: string;
+    code: string;
+    active: boolean;
+  }
+
+  export interface TcgVariant extends ProductVariant {
+    productId: string;
+    qualityCode: string;
+    sku: string;
+    barcode: string;
+    barcodeFormat: 'CODE128';
+    imageUrl: string;
+    price: number;
+    priceChartingId?: string | null;
+  }
+
+  export interface PokeWalletCandidate {
+    id: string;
+    name: string;
+    collection: string;
+    imageUrl?: string;
+    marketPrice?: number;
+    currency?: 'USD' | 'EUR';
+  }
+
+  export interface PriceChartingCandidate {
+    id: string;
+    name: string;
+    collection: string;
+    number: string | null;
+    language: 'EN' | 'JP' | null;
+    loosePriceCents: number | null;
+    gradedPriceCents: number | null;
+  }
+
+  export interface TradeInSettings {
+    usdClpRate: number | null;
+    tcgTradeInPercent: number;
+    tcgHighStockTradeInPercent: number;
+    highStockThreshold: number;
+    tcgConditionPercentages: Record<'NM' | 'LP' | 'MP' | 'HP' | 'DMG', number>;
+    storeConditionPercentages: Record<'SEALED' | 'OPENED_COMPLETE' | 'INCOMPLETE', number>;
+    storeTradeInPercent: number;
+    roundingIncrement: number;
+  }
+
+  export const tcgQualityConfigAPI = {
+    get: () => fetchAPI<{ provisional: boolean; qualities: TcgQualityConfigItem[] }>('/admin/tcg-qualities', undefined, 'admin'),
+    save: (qualities: TcgQualityConfigItem[]) =>
+      fetchAPI<{ provisional: boolean; qualities: TcgQualityConfigItem[] }>('/admin/tcg-qualities', {
+        method: 'PUT',
+        body: JSON.stringify({ qualities }),
+      }, 'admin'),
+  };
+
+  export const tcgVariantAPI = {
+    listAdmin: (productId: string) =>
+      fetchAPI<{ variants: TcgVariant[] }>(`/tcg/products/${encodeURIComponent(productId)}/variants`, undefined, 'admin'),
+    create: (productId: string, data: { qualityCode: string; price: number; stock: number; imageUrl: string }) =>
+      fetchAPI<{ variant: TcgVariant }>(`/tcg/products/${encodeURIComponent(productId)}/variants`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }, 'admin'),
+    update: (productId: string, variantId: string, data: { qualityCode: string; price: number; stock: number; imageUrl: string }) =>
+      fetchAPI<{ variant: TcgVariant }>(`/tcg/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }, 'admin'),
+    remove: (productId: string, variantId: string) =>
+      fetchAPI<{ deleted: boolean }>(`/tcg/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}`, {
+        method: 'DELETE',
+      }, 'admin'),
+    getMarketPrice: (productId: string, variantId: string) =>
+      fetchAPI<{
+        market: { provider: string | null; externalId: string | null; priceChartingId?: string | null; price: number | null; currency: string; updatedAt: string | null };
+        history: Array<{ id: string; provider: string; externalId: string | null; marketPrice: number; currency: string; sourceStatus: string; capturedAt: string }>;
+      }>(`/tcg/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/market-price`, undefined, 'admin'),
+    setManualMarketPrice: (productId: string, variantId: string, data: { marketPrice: number; currency: 'USD' | 'EUR' | 'CLP'; externalId?: string | null }) =>
+      fetchAPI<{ market: { provider: 'MANUAL'; externalId: string | null; price: number; currency: string; updatedAt: string } }>(`/tcg/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/market-price`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }, 'admin'),
+    searchPokeWallet: (game: string, query: string) =>
+      fetchAPI<{ candidates: PokeWalletCandidate[] }>(`/tcg/pokewallet/search?${new URLSearchParams({ game, q: query })}`, undefined, 'admin'),
+    setPokeWalletId: (productId: string, variantId: string, externalId: string | null) =>
+      fetchAPI<{ provider: 'POKEWALLET'; externalId: string | null }>(`/tcg/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/pokewallet`, {
+        method: 'PUT',
+        body: JSON.stringify({ externalId }),
+      }, 'admin'),
+    searchPriceCharting: (query: string) =>
+      fetchAPI<{ candidates: PriceChartingCandidate[] }>(`/tcg/pricecharting/search?${new URLSearchParams({ q: query })}`, undefined, 'admin'),
+    setPriceChartingId: (productId: string, variantId: string, priceChartingId: string | null) =>
+      fetchAPI<{ priceChartingId: string | null }>(`/tcg/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/pricecharting`, {
+        method: 'PUT',
+        body: JSON.stringify({ priceChartingId }),
+      }, 'admin'),
+  };
+
+  export const tradeInAPI = {
+    getSettings: () => fetchAPI<TradeInSettings>('/settings/trade-in', undefined, 'admin'),
+    getLinkedStock: (priceChartingId: string) =>
+      fetchAPI<{ stock: number }>(`/pos/trade-in/pricecharting/${encodeURIComponent(priceChartingId)}/stock`, undefined, 'admin'),
+    searchCards: (query: string, language: 'ALL' | 'EN' | 'JP') => {
+      const params = new URLSearchParams({ q: query, lang: language });
+      return fetchAPI<{ candidates: PriceChartingCandidate[] }>(`/pricecharting/search?${params}`, undefined, 'admin');
+    },
+  };
+
 export const addressesAPI = authAPI.addresses;
 
 // Products API
@@ -754,7 +871,8 @@ export const ordersAPI = {
     };
     paymentMethod?: 'credit' | 'debit' | 'cash' | 'transfer';
     notes?: string;
-    checkoutId?: string;
+    saleType?: number;
+    printOnPos?: boolean;
   }) =>
     fetchAPI<Order>('/orders', {
       method: 'POST',
@@ -869,7 +987,15 @@ export const posAPI = {
   scanProduct: (code: string) => fetchAPI<Product[]>(`/pos/scan/${code}`, undefined, 'admin'),
 
   createSale: (data: {
-    items: Array<{ productId: string; quantity: number; price?: number; variantName?: string }>;
+    items: Array<{
+      productId: string;
+      variantId?: string;
+      quantity: number;
+      price?: number;
+      finalPrice?: number;
+      reason?: string | null;
+      variantName?: string;
+    }>;
     customerName?: string;
     customerEmail?: string;
     customerPhone?: string;
@@ -877,13 +1003,24 @@ export const posAPI = {
     paymentMethod: 'CASH' | 'CARD' | 'TRANSFER';
     amountPaid?: number;
     notes?: string;
-    saleType?: number;
-    printOnPos?: boolean;
   }) =>
     fetchAPI<Order & { change: number; paymentId?: string; getnetOperationId?: string }>('/pos/sale', {
       method: 'POST',
       body: JSON.stringify(data),
     }, 'admin'),
+
+  createConventionSale: (data: {
+    items: Array<{ productId: string; variantId?: string; quantity: number; finalPrice?: number; reason?: string | null; variantName?: string }>;
+    payments: Array<{ method: 'CASH' | 'TRANSFER' | 'CARD'; amount: number }>;
+    tradeIns: Array<{ kind: string; name: string; value: number; destination: 'inventory' | 'personal'; resalePrice?: number; photoUrl?: string }>;
+    customerName?: string;
+    customerEmail?: string;
+    customerPhone?: string;
+    customerId?: string;
+  }) => fetchAPI<Order & { change: number }>('/pos/convention-sale', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  }, 'admin'),
 
   getGetnetStatus: (paymentId: string) =>
     fetchAPI<{ id: string; status: string; orderId: string; orderStatus: string }>('/pos/getnet/status', {

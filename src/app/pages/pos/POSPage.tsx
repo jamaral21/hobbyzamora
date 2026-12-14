@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 import { Search, Barcode, Loader2, UserPlus, X, CheckCircle2 } from 'lucide-react';
 import { Card, CardContent } from '../../components/design-system/Card';
 import { Button } from '../../components/design-system/Button';
 import { POSCart } from '../../components/pos/POSCart';
 import { POSProductGrid } from '../../components/pos/POSProductGrid';
 import { PaymentSelector, PaymentMethod } from '../../components/pos/PaymentSelector';
+import { NegotiatePricePanel } from '../../components/pos/NegotiatePricePanel';
+import { SaleBalance } from '../../components/pos/SaleBalance';
+import { TradeInList } from '../../components/pos/TradeInList';
+import { TradeInAppraisal } from '../../components/pos/TradeInAppraisal';
 import { Modal } from '../../components/design-system/Modal';
 import { usePOSProducts, useCustomers, useMutation } from '../../hooks/useData';
 import { customersAPI, posAPI, Customer } from '../../lib/api';
 import { getDiscountedPrice, getProductDiscountPercent } from '../../lib/productPricing';
+import { usePOSCartStore } from '../../lib/store';
 
 interface Product {
   id: string;
@@ -20,19 +26,36 @@ interface Product {
   ean?: string | number | null;
   images: string[];
   stock: number;
+  cost: number;
+  floorPrice: number;
   isPresale?: boolean;
+  matchedVariantId?: string;
+  variants?: Array<{
+    id: string;
+    name: string;
+    options: string[];
+    price: number | null;
+    stock: number;
+    sku?: string | null;
+    barcode?: string | null;
+    qualityCode?: string | null;
+    imageUrl?: string | null;
+    floorPrice?: number;
+    marketPrice?: number | null;
+    marketPriceClp?: number | null;
+    marketCurrency?: string | null;
+    marketUpdatedAt?: string | null;
+    priceChartingId?: string | null;
+  }>;
 }
 
 export default function POSPage() {
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const posCart = usePOSCartStore();
+  const cartItems = posCart.items;
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [searchQuery, setSearchQuery] = useState('');
-  const [cartItems, setCartItems] = useState<Array<{
-    id: string;
-    name: string;
-    price: number;
-    originalPrice: number;
-    discountPercent: number;
-    quantity: number;
-  }>>([]);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
@@ -41,13 +64,15 @@ export default function POSPage() {
   const [customerTab, setCustomerTab] = useState<'search' | 'create'>('search');
   const [newCustomerForm, setNewCustomerForm] = useState({ name: '', email: '', phone: '' });
   const [customerError, setCustomerError] = useState<string | null>(null);
-  const [saleResult, setSaleResult] = useState<{ orderNumber: string; change: number; method: PaymentMethod } | null>(null);
+  const [saleResult, setSaleResult] = useState<{ orderNumber: string; change: number; method?: PaymentMethod; convention?: boolean } | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [paymentFlowState, setPaymentFlowState] = useState<'idle' | 'sending' | 'pending' | 'completed'>('idle');
   const [saleType, setSaleType] = useState(1);
   const [printOnPos, setPrintOnPos] = useState(false);
+  const [variantSelectionProduct, setVariantSelectionProduct] = useState<Product | null>(null);
+  const [isTradeInAppraisalOpen, setIsTradeInAppraisalOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [getnetPending, setGetnetPending] = useState<{
     orderNumber: string;
@@ -56,13 +81,20 @@ export default function POSPage() {
     isChecking: boolean;
   } | null>(null);
 
-  const { data: products, isLoading } = usePOSProducts(searchQuery || undefined);
+  const { data: products, isLoading, error: productsError } = usePOSProducts(searchQuery || undefined);
   const { data: customers, isLoading: customersLoading, refetch: refetchCustomers } = useCustomers(
     { search: customerSearch || undefined },
     { enabled: isCustomerModalOpen }
   );
   const createSale = useMutation(posAPI.createSale);
+  const createConventionSale = useMutation(posAPI.createConventionSale);
   const createCustomer = useMutation(customersAPI.create);
+
+  useEffect(() => {
+    const updateViewportWidth = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', updateViewportWidth);
+    return () => window.removeEventListener('resize', updateViewportWidth);
+  }, []);
 
   useEffect(() => {
     if (scanMessage) {
@@ -70,31 +102,80 @@ export default function POSPage() {
     }
   }, [searchQuery]);
 
-  const handleAddToCart = (product: Product) => {
+  const addProductToCart = (
+    product: Product,
+    variant?: NonNullable<Product['variants']>[number],
+    bypassPresaleCustomerCheck = false,
+  ) => {
+    if (variant && variant.stock <= 0) {
+      setScanMessage(`La variante ${variant.qualityCode || ''} está agotada.`);
+      return;
+    }
+
     // Presale validation: require customer
-    if (product.isPresale && !selectedCustomer) {
+    if (product.isPresale && !selectedCustomer && !bypassPresaleCustomerCheck) {
       setPresaleAttemptProduct(product);
       setIsCustomerModalOpen(true);
       return;
     }
 
     const discountPercent = getProductDiscountPercent(product);
-    const price = getDiscountedPrice(product.price, discountPercent);
-    const existingItem = cartItems.find((item) => item.id === product.id);
-    if (existingItem) {
-      setCartItems(
-        cartItems.map((item) =>
-          item.id === product.id
-            ? { ...item, price, originalPrice: product.price, discountPercent, quantity: item.quantity + 1 }
-            : item
-        )
-      );
-    } else {
-      setCartItems([
-        ...cartItems,
-        { id: product.id, name: product.name, price, originalPrice: product.price, discountPercent, quantity: 1 },
-      ]);
+    const originalPrice = variant?.price ?? product.price;
+    const price = getDiscountedPrice(originalPrice, discountPercent);
+    const itemId = `${product.id}:${variant?.id ?? 'BASE'}`;
+    const variantLabel = variant?.qualityCode
+      ? `Calidad: ${variant.options?.[0] || variant.qualityCode}`
+      : product.variants?.some((item) => item.qualityCode) ? 'Base · Sin calidad' : undefined;
+    const variantStock = variant?.stock ?? product.stock;
+    if (variantStock <= 0) {
+      setScanMessage('Esta variante no tiene stock disponible.');
+      return;
     }
+    const existingItem = cartItems.find((item) => item.id === itemId);
+    if (existingItem) {
+      if (existingItem.quantity >= variantStock) {
+        setScanMessage(`Stock máximo disponible: ${variantStock}`);
+        return;
+      }
+      posCart.updatePOSItem(itemId, { quantity: existingItem.quantity + 1 });
+    } else {
+      posCart.addPOSItem({
+        id: itemId,
+        productId: product.id,
+        variantId: variant?.id ?? null,
+        sku: variant?.sku || product.sku,
+        variantLabel,
+        stock: variantStock,
+        name: product.name,
+        price,
+        originalPrice,
+        listPrice: originalPrice,
+        floorPrice: variant?.floorPrice ?? product.floorPrice ?? Math.ceil(product.cost || 0),
+        marketPrice: variant?.marketPrice ?? null,
+        marketPriceClp: variant?.marketPriceClp ?? (variant?.marketCurrency === 'CLP' ? variant.marketPrice : null),
+        marketCurrency: variant?.marketCurrency ?? null,
+        marketUpdatedAt: variant?.marketUpdatedAt ?? null,
+        discountPercent,
+        quantity: 1,
+        image: variant?.imageUrl || product.images[0],
+      });
+    }
+  };
+
+  const handleAddToCart = (product: Product, matchedVariantId?: string) => {
+    const tcgVariants = (product.variants || []).filter((variant) => Boolean(variant.qualityCode));
+    if (tcgVariants.length > 0) {
+      const matchedVariant = matchedVariantId
+        ? tcgVariants.find((variant) => variant.id === matchedVariantId)
+        : undefined;
+      if (matchedVariant) {
+        addProductToCart(product, matchedVariant);
+      } else {
+        setVariantSelectionProduct(product);
+      }
+      return;
+    }
+    addProductToCart(product);
   };
 
   const handleScanLookup = async () => {
@@ -112,8 +193,11 @@ export default function POSPage() {
       const matches = await posAPI.scanProduct(query);
 
       if (matches.length === 1) {
-        handleAddToCart(matches[0] as Product);
-        setScanMessage(`Producto agregado: ${matches[0].name}`);
+        const product = matches[0] as Product;
+        handleAddToCart(product, product.matchedVariantId);
+        setScanMessage(product.matchedVariantId
+          ? `Variante agregada: ${product.name} (${product.variants?.find((variant) => variant.id === product.matchedVariantId)?.qualityCode || 'TCG'})`
+          : `Producto agregado: ${product.name}`);
         return;
       }
 
@@ -126,16 +210,29 @@ export default function POSPage() {
   };
 
   const handleUpdateQuantity = (id: string, quantity: number) => {
-    setCartItems(
-      cartItems.map((item) => (item.id === id ? { ...item, quantity } : item))
-    );
+    const item = cartItems.find((cartItem) => cartItem.id === id);
+    const safeQuantity = item ? Math.min(quantity, item.stock) : quantity;
+    posCart.updateQuantity(id, safeQuantity);
   };
 
   const handleRemove = (id: string) => {
-    setCartItems(cartItems.filter((item) => item.id !== id));
+    posCart.removePOSItem(id);
+    if (cartItems.length <= 1 && pathname.endsWith('/negociar')) navigate('/pos');
+  };
+
+  const handleNegotiate = (id?: string) => {
+    const itemId = id || posCart.negotiationItemId || cartItems[0]?.id;
+    if (!itemId) return;
+    posCart.setConventionSale(true);
+    posCart.setNegotiationItemId(itemId);
+    navigate('/pos/negociar');
   };
 
   const handleCheckout = () => {
+    if (posCart.isConventionSale) {
+      navigate('/pos/convencion');
+      return;
+    }
     setIsPaymentModalOpen(true);
   };
 
@@ -150,23 +247,7 @@ export default function POSPage() {
     if (presaleAttemptProduct) {
       const product = presaleAttemptProduct;
       setPresaleAttemptProduct(null);
-      const discountPercent = getProductDiscountPercent(product);
-      const price = getDiscountedPrice(product.price, discountPercent);
-      const existingItem = cartItems.find((item) => item.id === product.id);
-      if (existingItem) {
-        setCartItems(
-          cartItems.map((item) =>
-            item.id === product.id
-              ? { ...item, price, originalPrice: product.price, discountPercent, quantity: item.quantity + 1 }
-              : item
-          )
-        );
-      } else {
-        setCartItems([
-          ...cartItems,
-          { id: product.id, name: product.name, price, originalPrice: product.price, discountPercent, quantity: 1 },
-        ]);
-      }
+      addProductToCart(product, undefined, true);
     }
   };
 
@@ -196,7 +277,14 @@ export default function POSPage() {
 
     try {
       const result = await createSale.mutate({
-        items: cartItems.map(item => ({ productId: item.id, quantity: item.quantity, price: item.price })),
+        items: cartItems.map(item => ({
+          productId: item.productId,
+          variantId: item.variantId || undefined,
+          variantName: item.variantLabel,
+          quantity: item.quantity,
+          price: item.listPrice,
+          ...(item.finalPrice !== undefined ? { finalPrice: item.finalPrice, reason: item.reason ?? null } : {}),
+        })),
         paymentMethod: methodMap[method],
         amountPaid,
         saleType,
@@ -225,7 +313,7 @@ export default function POSPage() {
       }
 
       setSaleResult({ orderNumber: result.orderNumber, change: result.change ?? 0, method });
-      setCartItems([]);
+      posCart.clearCart();
       setSelectedCustomer(null);
       setPaymentFlowState('completed');
     } catch (error: any) {
@@ -247,7 +335,7 @@ export default function POSPage() {
 
       if (status.status === 'APPROVED') {
         setSaleResult({ orderNumber: getnetPending.orderNumber, change: 0, method: 'card' });
-        setCartItems([]);
+        posCart.clearCart();
         setSelectedCustomer(null);
         setGetnetPending(null);
         setPaymentFlowState('completed');
@@ -294,6 +382,221 @@ export default function POSPage() {
   };
 
   const total = cartItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const listTotal = cartItems.reduce((sum, item) => sum + item.listPrice * item.quantity, 0);
+  const negotiationItem = cartItems.find((item) => item.id === posCart.negotiationItemId) || cartItems[0];
+
+  const finishNegotiatedSale = async () => {
+    if (posCart.payments.card > 0) {
+      setPaymentError('El pago con tarjeta en una venta mixta requiere la integración C2C, que aún está pendiente.');
+      return;
+    }
+    const tradeInTotal = posCart.tradeIns.reduce((sum, item) => sum + item.value, 0);
+    const paymentTotal = posCart.payments.cash + posCart.payments.transfer;
+    if (Math.round(total - tradeInTotal - paymentTotal) !== 0) {
+      setPaymentError('El saldo debe quedar exactamente en $0 antes de confirmar.');
+      return;
+    }
+    setPaymentError(null);
+    setPaymentFlowState('sending');
+    try {
+      const result = await createConventionSale.mutate({
+        items: cartItems.map((item) => ({
+          productId: item.productId,
+          ...(item.variantId ? { variantId: item.variantId } : {}),
+          quantity: item.quantity,
+          ...(item.finalPrice !== undefined ? { finalPrice: item.finalPrice, reason: item.reason ?? null } : {}),
+          ...(item.variantLabel ? { variantName: item.variantLabel } : {}),
+        })),
+        payments: [
+          ...(posCart.payments.cash > 0 ? [{ method: 'CASH' as const, amount: posCart.payments.cash }] : []),
+          ...(posCart.payments.transfer > 0 ? [{ method: 'TRANSFER' as const, amount: posCart.payments.transfer }] : []),
+        ],
+        tradeIns: posCart.tradeIns,
+        ...(selectedCustomer && {
+          customerName: selectedCustomer.name,
+          customerEmail: selectedCustomer.email,
+          customerPhone: selectedCustomer.phone,
+          customerId: selectedCustomer.id,
+        }),
+      });
+      posCart.clearCart();
+      setSelectedCustomer(null);
+      setSaleResult({ orderNumber: result.orderNumber, change: 0, convention: true });
+      setPaymentFlowState('completed');
+      navigate('/pos');
+      setIsPaymentModalOpen(true);
+    } catch (error: any) {
+      setPaymentFlowState('idle');
+      setPaymentError(error?.message || 'No se pudo registrar la venta de convención.');
+    }
+  };
+
+  const movePersonalTradeInsToInventory = (): boolean => {
+    const invalid = posCart.tradeIns.some((item) =>
+      item.destination === 'personal' &&
+      !item.kind.startsWith('Carta TCG') && !item.kind.startsWith('Producto') &&
+      (!item.resalePrice || item.resalePrice <= 0),
+    );
+    if (invalid) {
+      setPaymentError('Agrega precio de venta a los artículos personales antes de pasarlos al inventario.');
+      return false;
+    }
+    posCart.setTradeIns(posCart.tradeIns.map((item) => item.destination === 'personal' ? { ...item, destination: 'inventory' } : item));
+    setPaymentError(null);
+    return true;
+  };
+
+  if (pathname.endsWith('/negociar')) {
+    if (!negotiationItem) {
+      return (
+        <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background p-6 text-center">
+          <p className="text-muted-foreground">Agrega un artículo para comenzar a negociar.</p>
+          <Button type="button" variant="outline" onClick={() => navigate('/pos')}>Volver al POS</Button>
+        </div>
+      );
+    }
+
+    const tradeInTotal = posCart.tradeIns.reduce((sum, item) => sum + item.value, 0);
+    const isPhone = viewportWidth < 640;
+    const isTablet = viewportWidth >= 640 && viewportWidth < 1024;
+    const negotiationPanel = (
+      <NegotiatePricePanel
+        item={negotiationItem}
+        presentation={isPhone ? 'fullscreen' : 'embedded'}
+        onApply={(price, reason) => {
+          posCart.updatePOSItem(negotiationItem.id, { price, finalPrice: price, reason });
+          if (window.innerWidth < 640) navigate('/pos');
+        }}
+        onClose={() => navigate('/pos')}
+        onPrevious={() => {
+          const index = cartItems.findIndex((item) => item.id === negotiationItem.id);
+          if (index > 0) posCart.setNegotiationItemId(cartItems[index - 1].id);
+        }}
+        onNext={() => {
+          const index = cartItems.findIndex((item) => item.id === negotiationItem.id);
+          if (index >= 0 && index < cartItems.length - 1) posCart.setNegotiationItemId(cartItems[index + 1].id);
+        }}
+      />
+    );
+    const negotiationCart = (
+      <div className="min-h-[320px] lg:max-h-[calc(100vh-2.5rem)]">
+        <POSCart
+          items={cartItems}
+          onUpdateQuantity={handleUpdateQuantity}
+          onRemove={handleRemove}
+          onCheckout={handleCheckout}
+          onNegotiate={handleNegotiate}
+          onClear={posCart.clearCart}
+        />
+      </div>
+    );
+    const balancePanel = (
+      <div className="space-y-3">
+        <SaleBalance
+          listTotal={listTotal}
+          total={total}
+          tradeInTotal={tradeInTotal}
+          tradeInCount={posCart.tradeIns.length}
+          payments={posCart.payments}
+          onPaymentsChange={posCart.setPayments}
+          onCompleteCash={() => {
+            const paid = posCart.payments.cash + posCart.payments.card + posCart.payments.transfer;
+            posCart.setPayments({ ...posCart.payments, cash: posCart.payments.cash + Math.max(0, total - tradeInTotal - paid) });
+          }}
+          onConfirm={finishNegotiatedSale}
+          isSubmitting={paymentFlowState === 'sending'}
+          isCardPaymentEnabled={false}
+        />
+        {paymentError && <p role="alert" className="rounded border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{paymentError}</p>}
+      </div>
+    );
+
+    if (isPhone) return <div className="min-h-screen bg-background">{negotiationPanel}</div>;
+    if (isTablet) {
+      return (
+        <div className="min-h-screen bg-background p-4">
+          <div className="mx-auto grid max-w-5xl gap-4 md:grid-cols-2">
+            {negotiationCart}
+            {balancePanel}
+          </div>
+          <Modal isOpen onClose={() => navigate('/pos')} title="Negociar precio" size="lg" showCloseButton={false}>
+            {negotiationPanel}
+          </Modal>
+        </div>
+      );
+    }
+
+    return (
+      <div className="min-h-screen bg-background p-3 sm:p-5">
+        <div className="mx-auto grid max-w-[1800px] gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(300px,0.8fr)_minmax(320px,1fr)]">
+          {negotiationPanel}
+          {negotiationCart}
+          {balancePanel}
+        </div>
+      </div>
+    );
+  }
+
+  if (pathname.endsWith('/convencion')) {
+    const tradeInTotal = posCart.tradeIns.reduce((sum, item) => sum + item.value, 0);
+    return (
+      <div className="min-h-screen bg-background p-3 pb-6 sm:p-5">
+        <header className="mb-4 flex items-center justify-between gap-3">
+          <div>
+            <h1 className="text-lg font-semibold text-foreground">Venta de convención</h1>
+            <p className="text-xs text-muted-foreground">Intercambio, pagos y saldo</p>
+          </div>
+          <Button type="button" variant="outline" className="min-h-11" onClick={() => navigate('/pos')}>Volver al POS</Button>
+        </header>
+        <div className="mx-auto grid max-w-[1800px] gap-4 md:grid-cols-3">
+          <div className="min-h-[320px]">
+            <POSCart
+              items={cartItems}
+              onUpdateQuantity={handleUpdateQuantity}
+              onRemove={handleRemove}
+              onCheckout={() => navigate('/pos/negociar')}
+              onNegotiate={handleNegotiate}
+              onClear={posCart.clearCart}
+              checkoutLabel="Revisar precios"
+            />
+          </div>
+          <TradeInList
+            items={posCart.tradeIns}
+            onAdd={() => setIsTradeInAppraisalOpen(true)}
+            onChange={(id, updates) => posCart.setTradeIns(posCart.tradeIns.map((item) => item.id === id ? { ...item, ...updates } : item))}
+            onRemove={(id) => posCart.setTradeIns(posCart.tradeIns.filter((item) => item.id !== id))}
+            onMovePersonalToInventory={movePersonalTradeInsToInventory}
+          />
+          <SaleBalance
+            listTotal={listTotal}
+            total={total}
+            tradeInTotal={tradeInTotal}
+            tradeInCount={posCart.tradeIns.length}
+            payments={posCart.payments}
+            onPaymentsChange={posCart.setPayments}
+            onCompleteCash={() => {
+              const paid = posCart.payments.cash + posCart.payments.transfer;
+              posCart.setPayments({ ...posCart.payments, cash: posCart.payments.cash + Math.max(0, total - tradeInTotal - paid) });
+            }}
+            onConfirm={finishNegotiatedSale}
+            isSubmitting={paymentFlowState === 'sending'}
+            isCardPaymentEnabled={false}
+            stickyMobile
+          />
+        </div>
+        {paymentError && <p role="alert" className="mx-auto mt-3 max-w-[1800px] rounded border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{paymentError}</p>}
+        <TradeInAppraisal
+          isOpen={isTradeInAppraisalOpen}
+          onClose={() => setIsTradeInAppraisalOpen(false)}
+          onAdd={(item) => posCart.setTradeIns([...posCart.tradeIns, item])}
+          items={posCart.tradeIns}
+          saleTotal={total}
+          onRemove={(id) => posCart.setTradeIns(posCart.tradeIns.filter((item) => item.id !== id))}
+          onMovePersonalToInventory={movePersonalTradeInsToInventory}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="h-screen bg-background flex flex-col">
@@ -378,7 +681,11 @@ export default function POSPage() {
 
             {/* Products Grid */}
             <div className="flex-1 overflow-auto">
-              {isLoading ? (
+              {productsError ? (
+                <div role="alert" className="m-4 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
+                  No se pudieron cargar los productos del POS: {productsError}
+                </div>
+              ) : isLoading ? (
                 <div className="flex items-center justify-center h-64">
                   <Loader2 className="w-8 h-8 animate-spin text-primary" />
                 </div>
@@ -398,11 +705,60 @@ export default function POSPage() {
               onUpdateQuantity={handleUpdateQuantity}
               onRemove={handleRemove}
               onCheckout={handleCheckout}
-              onClear={() => setCartItems([])}
+              onNegotiate={handleNegotiate}
+              checkoutLabel={posCart.isConventionSale ? 'Terminar orden' : 'Cobrar'}
+              onClear={posCart.clearCart}
             />
           </div>
         </div>
       </div>
+
+      {/* Payment Modal */}
+      <Modal
+        isOpen={Boolean(variantSelectionProduct)}
+        onClose={() => setVariantSelectionProduct(null)}
+        title="Seleccionar variante TCG"
+        size="md"
+      >
+        {variantSelectionProduct && (
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">{variantSelectionProduct.name}</p>
+            <button
+              type="button"
+              disabled={variantSelectionProduct.stock <= 0}
+              onClick={() => {
+                addProductToCart(variantSelectionProduct);
+                setVariantSelectionProduct(null);
+              }}
+              className="flex w-full items-center gap-3 rounded-lg border border-border p-3 text-left hover:border-primary disabled:opacity-50"
+            >
+              <img src={variantSelectionProduct.images[0]} alt="Base" className="h-14 w-14 rounded object-cover" />
+              <span className="min-w-0 flex-1"><span className="block font-medium text-foreground">Base · Sin calidad</span><span className="text-xs text-muted-foreground">SKU {variantSelectionProduct.sku} · Stock {variantSelectionProduct.stock}</span></span>
+              <span className="font-semibold text-primary">${variantSelectionProduct.price.toLocaleString('es-CL')}</span>
+            </button>
+            {(variantSelectionProduct.variants || []).filter((variant) => variant.qualityCode).map((variant) => {
+              const label = variant.options?.[0] || variant.qualityCode || 'Calidad';
+              return (
+                <button
+                  key={variant.id}
+                  type="button"
+                  disabled={variant.stock <= 0}
+                  onClick={() => {
+                    addProductToCart(variantSelectionProduct, variant);
+                    setVariantSelectionProduct(null);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-lg border border-border p-3 text-left hover:border-primary disabled:opacity-50"
+                >
+                  <img src={variant.imageUrl || variantSelectionProduct.images[0]} alt={label} className="h-14 w-14 rounded object-cover" />
+                  <span className="min-w-0 flex-1"><span className="block font-medium text-foreground">{label}</span><span className="text-xs text-muted-foreground">SKU {variant.sku} · Stock {variant.stock}</span></span>
+                  <span className="font-semibold text-primary">${Number(variant.price ?? variantSelectionProduct.price).toLocaleString('es-CL')}</span>
+                </button>
+              );
+            })}
+            <Button type="button" variant="ghost" fullWidth onClick={() => setVariantSelectionProduct(null)}>Cancelar</Button>
+          </div>
+        )}
+      </Modal>
 
       {/* Payment Modal */}
       <Modal
@@ -415,8 +771,9 @@ export default function POSPage() {
           <div className="text-center py-4 space-y-4">
             <CheckCircle2 className="w-16 h-16 text-green-500 mx-auto" />
             <div>
-              <h3 className="text-xl text-foreground mb-1">¡Pago exitoso!</h3>
+              <h3 className="text-xl text-foreground mb-1">{saleResult.convention ? '¡Venta registrada!' : '¡Pago exitoso!'}</h3>
               <p className="text-sm text-muted-foreground">Orden #{saleResult.orderNumber}</p>
+              {saleResult.convention && <p className="text-sm text-muted-foreground">El precio de inventario no cambia.</p>}
             </div>
             {saleResult.method === 'cash' && saleResult.change > 0 && (
               <div className="bg-green-500/10 border border-green-500/20 rounded-xl p-4">

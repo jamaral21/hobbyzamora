@@ -1,22 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
-import { Search, ShoppingCart, User, Menu, X, Star, ChevronDown, BadgePercent } from 'lucide-react';
+import { Search, ShoppingCart, User, Menu, X, Star, ChevronDown } from 'lucide-react';
 import { Button } from '../design-system/Button';
 import { Badge } from '../design-system/Badge';
 import { useCartStore } from '../../lib/store';
 import { useStoreSections } from '../../hooks/useData';
 import { buildSectionGroups, slugifySection } from '../../lib/sections';
-import { JAPAN_TRAVEL_2026_CATEGORY } from '../../lib/sku';
 
-export function StoreNavbar({
-  hasActiveOffers = false,
-  hasJapanTravelSection = false,
-  offersSectionTitle = 'Cyber Week',
-}: {
-  hasActiveOffers?: boolean;
-  hasJapanTravelSection?: boolean;
-  offersSectionTitle?: string;
-}) {
+export function StoreNavbar() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isMounted, setIsMounted] = useState(false);
   const [search, setSearch] = useState('');
@@ -26,11 +17,6 @@ export function StoreNavbar({
   const { data: sections } = useStoreSections();
 
   const groups = useMemo(() => buildSectionGroups(sections || []), [sections]);
-  const menuGroups = useMemo(
-    () => groups.filter((group) => group.parentCategory !== JAPAN_TRAVEL_2026_CATEGORY),
-    [groups],
-  );
-  const japanTravelCategoryPath = `/store/products?category=${slugifySection(JAPAN_TRAVEL_2026_CATEGORY)}`;
   const currentCategory = new URLSearchParams(location.search).get('category') || '';
 
   React.useEffect(() => {
@@ -134,18 +120,6 @@ export function StoreNavbar({
               </div>
               <Link to="/store" onClick={() => setIsMenuOpen(false)} className="block py-2 text-muted-foreground hover:text-primary transition-colors">Tienda</Link>
               <Link to="/store/products" onClick={() => setIsMenuOpen(false)} className="block py-2 text-muted-foreground hover:text-primary transition-colors">Productos</Link>
-              {hasActiveOffers && (
-                <Link to="/store/offers" onClick={() => setIsMenuOpen(false)} className="flex items-center gap-2 py-2 text-red-500 hover:text-red-400 font-medium transition-colors">
-                  <BadgePercent className="w-4 h-4" />
-                  {offersSectionTitle}
-                </Link>
-              )}
-              {hasJapanTravelSection && (
-                <Link to={japanTravelCategoryPath} onClick={() => setIsMenuOpen(false)} className="flex items-center gap-2 py-2 text-primary font-medium hover:text-primary/80 transition-colors">
-                  <span aria-hidden="true">🇯🇵</span>
-                  Productos Viaje Japón 2026
-                </Link>
-              )}
               <Link to="/store/presales" onClick={() => setIsMenuOpen(false)} className="flex items-center gap-2 py-2 text-amber-500 hover:text-amber-400 font-medium transition-colors">
                 <Star className="w-4 h-4 fill-amber-500" />
                 Preventas
@@ -157,7 +131,7 @@ export function StoreNavbar({
 
               {/* Categories */}
               <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider py-1">Categorías</p>
-              {menuGroups.map((group) => (
+              {groups.map((group) => (
                 <div key={group.parentCategory}>
                   <Link
                     to={`/store/products?category=${group.slug}`}
@@ -191,7 +165,7 @@ export function StoreNavbar({
       <div className="hidden md:block relative overflow-visible border-t border-border bg-background/60 backdrop-blur-sm">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="relative flex flex-wrap items-center justify-center gap-2 py-3 overflow-visible">
-            {menuGroups.map((group) => {
+            {groups.map((group) => {
               const isParentActive = slugifySection(group.parentCategory) === slugifySection(currentCategory);
               const activeChild = group.children.find((child) => child.slug === slugifySection(currentCategory));
               const isActive = isParentActive || Boolean(activeChild);
@@ -206,32 +180,6 @@ export function StoreNavbar({
                 />
               );
             })}
-            {hasActiveOffers && (
-              <Link
-                to="/store/offers"
-                className={`shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-md text-[0.9rem] transition-colors whitespace-nowrap font-medium ${
-                  location.pathname === '/store/offers'
-                    ? 'text-red-500 bg-red-500/10'
-                    : 'text-red-500 hover:bg-red-500/10'
-                }`}
-              >
-                <BadgePercent className="w-3.5 h-3.5" />
-                {offersSectionTitle}
-              </Link>
-            )}
-            {hasJapanTravelSection && (
-              <Link
-                to={japanTravelCategoryPath}
-                className={`shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-md text-[0.9rem] transition-colors whitespace-nowrap font-medium ${
-                  location.pathname === '/store/products' && slugifySection(currentCategory) === slugifySection(JAPAN_TRAVEL_2026_CATEGORY)
-                    ? 'text-primary bg-primary/10'
-                    : 'text-primary hover:bg-primary/5'
-                }`}
-              >
-                <span aria-hidden="true">🇯🇵</span>
-                Productos Viaje Japón 2026
-              </Link>
-            )}
             <Link
               to="/store/presales"
               className={`shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-md text-[0.9rem] transition-colors whitespace-nowrap font-medium ${

@@ -35,6 +35,10 @@ import uploadsRoutes from './routes/uploads.js';
 import siteMaintenanceRoutes from './routes/siteMaintenance.js';
 import adminUsersRoutes from './routes/adminUsers.js';
 import clientErrorRoutes from './routes/clientErrors.js';
+import tcgQualityConfigRoutes from './routes/tcgQualityConfig.js';
+import tcgVariantRoutes from './routes/tcgVariants.js';
+import priceChartingRoutes from './routes/priceCharting.js';
+import tradeInSettingsRoutes from './routes/tradeInSettings.js';
 
 // Initialize Prisma
 export const prisma = new PrismaClient();
@@ -94,6 +98,10 @@ app.use('/api/shipments', shipmentsRoutes);
 app.use('/api/upload', uploadsRoutes);
 app.use('/api/site-maintenance', siteMaintenanceRoutes);
 app.use('/api/admin/users', adminUsersRoutes);
+app.use('/api/admin/tcg-qualities', tcgQualityConfigRoutes);
+app.use('/api/tcg', tcgVariantRoutes);
+app.use('/api/pricecharting', priceChartingRoutes);
+app.use('/api/settings/trade-in', tradeInSettingsRoutes);
 
 // Error handling middleware
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {

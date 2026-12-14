@@ -70,6 +70,8 @@ router.get('/', authenticate, async (req: AuthRequest, res) => {
         name: item.product.name,
         sku: item.product.sku,
         price: parseFloat((reservedPrice ?? item.product.price).toString()),
+        discountPercent: item.product.discountPercent,
+        isPresale: item.product.isPresale,
         images: item.product.images,
         stock: item.product.inventoryBatches.reduce((sum, b) => sum + b.remaining, 0),
       },
@@ -77,6 +79,10 @@ router.get('/', authenticate, async (req: AuthRequest, res) => {
         id: item.variant.id,
         name: item.variant.name,
         options: item.variant.options,
+        sku: item.variant.sku,
+        barcode: item.variant.barcode,
+        qualityCode: item.variant.qualityCode,
+        imageUrl: item.variant.imageUrl,
         condition: item.variant.condition,
         paymentType: item.variant.paymentType,
         price: reservedPrice ?? item.variant.price
@@ -133,7 +139,15 @@ router.post('/items', authenticate, async (req: AuthRequest, res) => {
       return res.status(404).json({ error: 'Product not found' });
     }
 
-    const stock = product.inventoryBatches.reduce((sum, b) => sum + b.remaining, 0);
+    let stock = product.inventoryBatches.reduce((sum, b) => sum + b.remaining, 0);
+    if (variantId) {
+      const variant = await prisma.productVariant.findFirst({
+        where: { id: variantId, productId },
+        select: { qualityCode: true, stock: true },
+      });
+      if (!variant) return res.status(404).json({ error: 'Variante no encontrada' });
+      if (variant.qualityCode) stock = variant.stock;
+    }
     if (stock < quantity) {
       return res.status(400).json({ error: 'Insufficient stock' });
     }
@@ -176,6 +190,15 @@ router.post('/items', authenticate, async (req: AuthRequest, res) => {
       productId: cartItem.productId,
       variantId: cartItem.variantId,
       quantity: cartItem.quantity,
+      variant: cartItem.variant ? {
+        id: cartItem.variant.id,
+        sku: cartItem.variant.sku,
+        barcode: cartItem.variant.barcode,
+        qualityCode: cartItem.variant.qualityCode,
+        imageUrl: cartItem.variant.imageUrl,
+        price: cartItem.variant.price ? parseFloat(cartItem.variant.price.toString()) : null,
+        stock: cartItem.variant.stock,
+      } : null,
       product: {
         id: cartItem.product.id,
         name: cartItem.product.name,
@@ -218,7 +241,14 @@ router.patch('/items/:itemId', authenticate, async (req: AuthRequest, res) => {
       return res.json({ message: 'Item removed from cart' });
     }
 
-    const stock = item.product.inventoryBatches.reduce((sum, b) => sum + b.remaining, 0);
+    let stock = item.product.inventoryBatches.reduce((sum, b) => sum + b.remaining, 0);
+    if (item.variantId) {
+      const variant = await prisma.productVariant.findFirst({
+        where: { id: item.variantId, productId: item.productId },
+        select: { qualityCode: true, stock: true },
+      });
+      if (variant?.qualityCode) stock = variant.stock;
+    }
     if (quantity > stock) {
       return res.status(400).json({ error: 'Insufficient stock' });
     }
@@ -234,6 +264,15 @@ router.patch('/items/:itemId', authenticate, async (req: AuthRequest, res) => {
       productId: updated.productId,
       variantId: updated.variantId,
       quantity: updated.quantity,
+      variant: updated.variant ? {
+        id: updated.variant.id,
+        sku: updated.variant.sku,
+        barcode: updated.variant.barcode,
+        qualityCode: updated.variant.qualityCode,
+        imageUrl: updated.variant.imageUrl,
+        price: updated.variant.price ? parseFloat(updated.variant.price.toString()) : null,
+        stock: updated.variant.stock,
+      } : null,
     });
   } catch (error) {
     console.error('Update cart item error:', error);

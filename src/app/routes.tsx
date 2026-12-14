@@ -36,11 +36,14 @@ import { PresalesPage as AdminPresalesPage } from './pages/admin/PresalesPage';
 import SectionsConfigPage from './pages/admin/SectionsConfigPage';
 import GetnetPaymentsPage from './pages/admin/GetnetPaymentsPage';
 import GetnetTerminalPage from './pages/admin/GetnetTerminalPage';
+import TcgQualityConfigPage from './pages/admin/TcgQualityConfigPage';
+import TcgVariantAdminPage from './pages/admin/TcgVariantAdminPage';
 
 import InstagramHealthPage from './pages/admin/InstagramHealthPage';
 
 // POS Pages
 import POSPage from './pages/pos/POSPage';
+import { AdminAuthGate } from './components/layout/AdminLayout';
 
 // Shipments ERP
 import { ShipmentsApp } from './components/layout/ShipmentsLayout';
@@ -201,6 +204,14 @@ const routes: RouteObject[] = [
     Component: ProductsPage,
   },
   {
+    path: '/admin/tcg-qualities',
+    Component: TcgQualityConfigPage,
+  },
+  {
+    path: '/admin/products/:id/tcg-variants',
+    Component: TcgVariantAdminPage,
+  },
+  {
     path: '/admin/orders',
     Component: OrdersPage,
   },
@@ -260,8 +271,12 @@ const routes: RouteObject[] = [
 
   // POS Routes
   {
-    path: '/pos',
-    Component: POSPage,
+    path: '/pos/*',
+    Component: () => (
+      <AdminAuthGate>
+        <POSPage />
+      </AdminAuthGate>
+    ),
   },
 
   // Shipments ERP Routes

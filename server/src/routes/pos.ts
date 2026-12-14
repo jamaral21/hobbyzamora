@@ -11,8 +11,25 @@ const parseImages = (images: string): string[] => {
   try { return JSON.parse(images); } catch { return images ? [images] : []; }
 };
 
+const configuredMinimumMargin = Number(process.env.POS_MIN_MARGIN_PERCENT ?? '0');
+const MIN_POS_MARGIN_PERCENT = Number.isFinite(configuredMinimumMargin) && configuredMinimumMargin >= 0
+  ? configuredMinimumMargin
+  : 0;
+const getPOSFloorPrice = (cost: number) => Math.ceil(cost * (1 + MIN_POS_MARGIN_PERCENT / 100));
+const marketRates: Record<string, number | null> = {
+  CLP: 1,
+  USD: Number(process.env.POS_USD_CLP_RATE) > 0 ? Number(process.env.POS_USD_CLP_RATE) : null,
+  EUR: Number(process.env.POS_EUR_CLP_RATE) > 0 ? Number(process.env.POS_EUR_CLP_RATE) : null,
+};
+const marketPriceInClp = (price: number | null, currency: string | null) => {
+  if (price == null || !currency) return null;
+  const rate = marketRates[currency.toUpperCase()];
+  return rate ? Math.round(price * rate) : null;
+};
+
 const formatPOSProduct = (product: any) => {
   const batchStock = product.inventoryBatches.reduce((sum: number, batch: { remaining: number }) => sum + batch.remaining, 0);
+  const cost = Number(product.cost);
 
   return {
     id: product.id,
@@ -22,19 +39,64 @@ const formatPOSProduct = (product: any) => {
     ean: product.ean ?? null,
     price: parseFloat(product.price.toString()),
     discountPercent: product.discountPercent,
-    cost: parseFloat(product.cost.toString()),
+    cost,
+    floorPrice: getPOSFloorPrice(cost),
     images: parseImages(product.images),
     isPresale: product.isPresale,
     stock: product.inventoryBatches.length > 0 ? batchStock : product.stock,
     variants: product.variants.map((variant: any) => ({
       id: variant.id,
       name: variant.name,
-      options: variant.options,
+      options: (() => { try { return JSON.parse(variant.options); } catch { return [variant.options]; } })(),
       price: variant.price ? parseFloat(variant.price.toString()) : null,
+      floorPrice: getPOSFloorPrice(cost),
+      marketPrice: variant.marketPrice == null ? null : Number(variant.marketPrice),
+      marketCurrency: variant.marketCurrency ?? null,
+      marketPriceClp: marketPriceInClp(
+        variant.marketPrice == null ? null : Number(variant.marketPrice),
+        variant.marketCurrency ?? null,
+      ),
+      marketUpdatedAt: variant.marketPriceUpdatedAt?.toISOString?.() ?? null,
+      priceChartingId: variant.priceChartingId ?? null,
       stock: variant.stock,
+      sku: variant.sku,
+      barcode: variant.barcode,
+      barcodeFormat: variant.barcodeFormat,
+      qualityCode: variant.qualityCode,
+      imageUrl: variant.imageUrl,
+      condition: variant.condition,
+      paymentType: variant.paymentType,
     })),
   };
 };
+
+async function adjustPOSStock(item: { productId: string; variantId?: string | null; quantity: number }, direction: 'increment' | 'decrement') {
+  const product = await prisma.product.findUnique({
+    where: { id: item.productId },
+    select: { isPresale: true },
+  });
+  if (!product || product.isPresale) return;
+
+  const variant = item.variantId
+    ? await prisma.productVariant.findFirst({
+        where: { id: item.variantId, productId: item.productId, qualityCode: { not: null } },
+        select: { id: true },
+      })
+    : null;
+
+  if (variant) {
+    await prisma.productVariant.update({
+      where: { id: variant.id },
+      data: { stock: { [direction]: item.quantity } },
+    });
+    return;
+  }
+
+  await prisma.product.update({
+    where: { id: item.productId },
+    data: { stock: { [direction]: item.quantity } },
+  });
+}
 
 // Getnet POS Integrado (C2C) configuration
 const GETNET_C2C_BASE_URL = process.env.GETNET_C2C_BASE_URL || 'https://api-uat-getnet-posintegrado.ione.cl';
@@ -375,6 +437,31 @@ router.get('/products', authenticate, requireRole('ADMIN', 'STAFF'), async (req,
 router.get('/scan/:code', authenticate, requireRole('ADMIN', 'STAFF'), async (req, res) => {
   try {
     const code = (req.params.code as string).trim();
+    const tcgVariant = await prisma.productVariant.findFirst({
+      where: {
+        qualityCode: { not: null },
+        OR: [{ sku: code }, { barcode: code }],
+      },
+      include: {
+        product: {
+          include: {
+            variants: true,
+            inventoryBatches: {
+              where: { remaining: { gt: 0 } },
+              select: { remaining: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (tcgVariant) {
+      return res.json([{
+        ...formatPOSProduct(tcgVariant.product),
+        matchedVariantId: tcgVariant.id,
+      }]);
+    }
+
     const products = await prisma.product.findMany({
       where: {
         OR: [
@@ -411,6 +498,21 @@ router.get('/scan/:code', authenticate, requireRole('ADMIN', 'STAFF'), async (re
   } catch (error) {
     console.error('Scan product error:', error);
     res.status(500).json({ error: 'Failed to scan product' });
+  }
+});
+
+router.get('/trade-in/pricecharting/:priceChartingId/stock', authenticate, requireRole('ADMIN', 'STAFF'), async (req, res) => {
+  const priceChartingId = String(req.params.priceChartingId || '').trim();
+  if (!/^\d{1,32}$/.test(priceChartingId)) return res.status(400).json({ error: 'ID de PriceCharting inválido.' });
+  try {
+    const variants = await prisma.productVariant.findMany({
+      where: { priceChartingId, qualityCode: { not: null } },
+      select: { stock: true },
+    });
+    return res.json({ stock: variants.reduce((sum, variant) => sum + variant.stock, 0) });
+  } catch (error) {
+    console.error('Get linked trade-in stock failed:', error);
+    return res.status(500).json({ error: 'No se pudo consultar el stock vinculado.' });
   }
 });
 
@@ -456,13 +558,27 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
     for (const item of items) {
       const product = await prisma.product.findUnique({
         where: { id: item.productId },
+        include: { variants: true },
       });
 
       if (!product) {
         return res.status(400).json({ error: `Product ${item.productId} not found` });
       }
 
-      if (product.stock < item.quantity && !product.isPresale) {
+      const selectedTcgVariant = item.variantId
+        ? product.variants.find((variant) => variant.id === item.variantId && variant.qualityCode)
+        : undefined;
+      if (item.variantId && !product.variants.some((variant) => variant.id === item.variantId)) {
+        return res.status(400).json({ error: `Variante no encontrada para ${product.name}` });
+      }
+
+      if (selectedTcgVariant && selectedTcgVariant.stock < item.quantity) {
+        return res.status(400).json({
+          error: `Stock insuficiente para ${product.name} (${selectedTcgVariant.qualityCode}). Disponible: ${selectedTcgVariant.stock}`,
+        });
+      }
+
+      if (!selectedTcgVariant && product.stock < item.quantity && !product.isPresale) {
         return res.status(400).json({
           error: `Insufficient stock for ${product.name}. Available: ${product.stock}`
         });
@@ -534,23 +650,39 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
       }
 
       const pricing = calculateProductPricing(
-        reservedPresalePrice ?? parseFloat(product.price.toString()),
+        reservedPresalePrice
+          ?? (selectedTcgVariant?.price ? parseFloat(selectedTcgVariant.price.toString()) : parseFloat(product.price.toString())),
         product.discountPercent,
         product.isPresale,
       );
       const itemPrice = pricing.discountedPrice;
       subtotal += pricing.originalPrice * item.quantity;
-      discount += pricing.discountAmount * item.quantity;
+      const finalPrice = item.finalPrice === undefined || item.finalPrice === null
+        ? itemPrice
+        : Number(item.finalPrice);
+      if (!Number.isSafeInteger(finalPrice) || finalPrice <= 0) {
+        return res.status(400).json({ error: `Precio final inválido para ${product.name}` });
+      }
+      const allowedReasons = ['Cliente frecuente', 'Volumen', 'Condición', 'Competencia', 'Otro'];
+      const reason = item.reason == null ? null : String(item.reason);
+      if (reason !== null && !allowedReasons.includes(reason)) {
+        return res.status(400).json({ error: `Motivo de negociación inválido para ${product.name}` });
+      }
+      discount += (pricing.discountAmount + itemPrice - finalPrice) * item.quantity;
 
       orderItems.push({
         productId: product.id,
         name: product.name,
-        sku: product.sku,
-        price: itemPrice,
+        sku: selectedTcgVariant?.sku || product.sku,
+        price: finalPrice,
+        listPrice: pricing.originalPrice,
+        finalPrice,
+        reason,
+        approvedBy: null,
         cost: parseFloat(product.cost.toString()),
         quantity: item.quantity,
         variantId: item.variantId || null,
-        variantName: item.variantName || null,
+        variantName: item.variantName || (selectedTcgVariant ? `Calidad: ${selectedTcgVariant.qualityCode}` : null),
       });
     }
 
@@ -637,13 +769,7 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
       // PAID recien cuando el terminal confirme la aprobacion (ver /pos/getnet/status),
       // para no dejarlas bloqueadas si el pago con tarjeta termina siendo rechazado.
       for (const item of orderItems) {
-        const product = await prisma.product.findUnique({ where: { id: item.productId }, select: { isPresale: true } });
-        if (!product?.isPresale) {
-          await prisma.product.update({
-            where: { id: item.productId },
-            data: { stock: { decrement: item.quantity } },
-          });
-        }
+        await adjustPOSStock(item, 'decrement');
       }
 
       return res.status(201).json({
@@ -715,10 +841,7 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
           });
         }
       } else {
-        await prisma.product.update({
-          where: { id: item.productId },
-          data: { stock: { decrement: item.quantity } },
-        });
+        await adjustPOSStock(item, 'decrement');
       }
     }
 
@@ -742,6 +865,378 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
     const message = error instanceof Error ? error.message : 'Failed to create sale';
     const statusCode = message.includes('Getnet C2C') ? 502 : 500;
     res.status(statusCode).json({ error: message });
+  }
+});
+
+router.post('/convention-sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: AuthRequest, res) => {
+  try {
+    const {
+      items,
+      payments,
+      tradeIns,
+      customerName = 'Walk-in Customer',
+      customerEmail = '',
+      customerPhone = '',
+      customerId,
+    } = req.body as {
+      items?: Array<{ productId?: unknown; variantId?: unknown; quantity?: unknown; finalPrice?: unknown; reason?: unknown; variantName?: unknown }>;
+      payments?: Array<{ method?: unknown; amount?: unknown }>;
+      tradeIns?: Array<{ kind?: unknown; name?: unknown; value?: unknown; destination?: unknown; resalePrice?: unknown; photoUrl?: unknown }>;
+      customerName?: string;
+      customerEmail?: string;
+      customerPhone?: string;
+      customerId?: string;
+    };
+
+    if (!Array.isArray(items) || items.length === 0 || !Array.isArray(payments) || !Array.isArray(tradeIns)) {
+      return res.status(400).json({ error: 'La venta requiere productos, pagos y artículos de intercambio válidos.' });
+    }
+    if (payments.some((payment) => payment.method === 'CARD' && Number(payment.amount) > 0)) {
+      return res.status(409).json({ error: 'El pago mixto con tarjeta requiere completar la integración C2C.' });
+    }
+    if (payments.some((payment) => !['CASH', 'TRANSFER'].includes(String(payment.method)) || !Number.isSafeInteger(Number(payment.amount)) || Number(payment.amount) <= 0)) {
+      return res.status(400).json({ error: 'Los pagos deben ser montos enteros positivos en efectivo o transferencia.' });
+    }
+    if (tradeIns.some((item) =>
+      typeof item.kind !== 'string' || !item.kind.trim() ||
+      typeof item.name !== 'string' || !item.name.trim() ||
+      !Number.isSafeInteger(Number(item.value)) || Number(item.value) <= 0 ||
+      !['inventory', 'personal'].includes(String(item.destination)) ||
+      (item.destination === 'inventory' && !String(item.kind).startsWith('Carta TCG') && !String(item.kind).startsWith('Producto') && (!Number.isSafeInteger(Number(item.resalePrice)) || Number(item.resalePrice) <= 0)) ||
+      (item.resalePrice !== undefined && (!Number.isSafeInteger(Number(item.resalePrice)) || Number(item.resalePrice) <= 0)) ||
+      (item.photoUrl !== undefined && (typeof item.photoUrl !== 'string' || item.photoUrl.length > 2048))
+    )) {
+      return res.status(400).json({ error: 'Uno o más artículos de intercambio tienen datos inválidos.' });
+    }
+
+    const presaleCustomer = customerId
+      ? await prisma.user.findUnique({ where: { id: customerId }, select: { id: true } })
+      : null;
+    if (customerId && !presaleCustomer) return res.status(404).json({ error: 'Cliente no encontrado.' });
+
+    const orderItems: Array<Record<string, unknown> & { productId: string; variantId: string | null; quantity: number; finalPrice: number }> = [];
+    let subtotal = 0;
+    let discount = 0;
+
+    for (const item of items) {
+      if (typeof item.productId !== 'string' || !item.productId.trim() || !Number.isSafeInteger(item.quantity) || Number(item.quantity) <= 0) {
+        return res.status(400).json({ error: 'Cada producto requiere un ID y una cantidad entera positiva.' });
+      }
+
+      const product = await prisma.product.findUnique({
+        where: { id: item.productId },
+        include: { variants: true },
+      });
+      if (!product) return res.status(404).json({ error: `Producto no encontrado: ${item.productId}` });
+      if (product.isPresale) return res.status(400).json({ error: 'Las preventas no se pueden incluir en ventas de convención.' });
+
+      const variant = item.variantId == null
+        ? null
+        : product.variants.find((candidate) => candidate.id === item.variantId);
+      if (item.variantId != null && !variant) return res.status(400).json({ error: `Variante no encontrada para ${product.name}.` });
+      const tcgVariant = variant?.qualityCode ? variant : null;
+      const availableStock = tcgVariant ? tcgVariant.stock : product.stock;
+      if (availableStock < Number(item.quantity)) {
+        return res.status(400).json({ error: `Stock insuficiente para ${product.name}. Disponible: ${availableStock}` });
+      }
+
+      const basePrice = tcgVariant?.price != null ? Number(tcgVariant.price) : Number(product.price);
+      const pricing = calculateProductPricing(basePrice, product.discountPercent, false);
+      const listPrice = Math.round(pricing.originalPrice);
+      const finalPrice = item.finalPrice == null ? Math.round(pricing.discountedPrice) : Number(item.finalPrice);
+      if (!Number.isSafeInteger(finalPrice) || finalPrice <= 0) {
+        return res.status(400).json({ error: `Precio final inválido para ${product.name}.` });
+      }
+
+      const reason = item.reason == null ? null : String(item.reason);
+      if (reason !== null && !['Cliente frecuente', 'Volumen', 'Condición', 'Competencia', 'Otro'].includes(reason)) {
+        return res.status(400).json({ error: `Motivo de negociación inválido para ${product.name}.` });
+      }
+
+      const quantity = Number(item.quantity);
+      subtotal += listPrice * quantity;
+      discount += (listPrice - finalPrice) * quantity;
+      orderItems.push({
+        productId: product.id,
+        variantId: variant?.id ?? null,
+        name: product.name,
+        sku: tcgVariant?.sku || product.sku,
+        price: finalPrice,
+        listPrice,
+        finalPrice,
+        reason,
+        approvedBy: null,
+        cost: Number(product.cost),
+        quantity,
+        variantName: typeof item.variantName === 'string'
+          ? item.variantName
+          : tcgVariant ? `Calidad: ${tcgVariant.qualityCode}` : null,
+      });
+    }
+
+    const total = Math.round(subtotal - discount);
+    const tradeInTotal = tradeIns.reduce((sum, item) => sum + Number(item.value), 0);
+    const paymentTotal = payments.reduce((sum, payment) => sum + Number(payment.amount), 0);
+    if (Math.round(total - tradeInTotal - paymentTotal) !== 0) {
+      return res.status(422).json({ error: 'La venta no cuadra. Ajusta pagos o intercambio hasta dejar el saldo en $0.' });
+    }
+
+    const order = await prisma.$transaction(async (tx) => {
+      const created = await tx.order.create({
+        data: {
+          orderNumber: generatePOSOrderNumber(),
+          userId: customerId || null,
+          customerName,
+          customerEmail,
+          customerPhone,
+          subtotal,
+          tax: 0,
+          shipping: 0,
+          discount,
+          total,
+          status: 'DELIVERED',
+          source: 'POS',
+          origin: 'convencion',
+          notes: 'Venta de convención',
+          items: { create: orderItems as any },
+          payments: {
+            create: payments.map((payment) => ({
+              method: String(payment.method),
+              status: 'APPROVED',
+              amount: Number(payment.amount),
+              paidAt: new Date(),
+            })),
+          },
+          tradeIns: {
+            create: tradeIns.map((item) => ({
+              kind: String(item.kind).trim(),
+              name: String(item.name).trim(),
+              value: Number(item.value),
+              destination: String(item.destination),
+              resalePrice: item.resalePrice == null ? null : Number(item.resalePrice),
+              photoUrl: typeof item.photoUrl === 'string' ? item.photoUrl : null,
+            })),
+          },
+        },
+        include: { items: true, payments: true, tradeIns: true },
+      });
+
+      for (const item of orderItems) {
+        if (item.variantId) {
+          const variantUpdate = await tx.productVariant.updateMany({
+            where: { id: item.variantId, productId: item.productId, qualityCode: { not: null }, stock: { gte: item.quantity } },
+            data: { stock: { decrement: item.quantity } },
+          });
+          if (!variantUpdate.count) throw new Error(`Stock insuficiente para la variante de ${item.name}.`);
+        } else {
+          const productUpdate = await tx.product.updateMany({
+            where: { id: item.productId, stock: { gte: item.quantity } },
+            data: { stock: { decrement: item.quantity } },
+          });
+          if (!productUpdate.count) throw new Error(`Stock insuficiente para ${item.name}.`);
+        }
+      }
+      return created;
+    });
+
+    return res.status(201).json({
+      ...order,
+      subtotal: Number(order.subtotal),
+      discount: Number(order.discount),
+      total: Number(order.total),
+      change: 0,
+      items: order.items.map((item) => ({ ...item, price: Number(item.price), cost: Number(item.cost) })),
+    });
+  } catch (error) {
+    console.error('Create convention POS sale error:', error);
+    return res.status(500).json({ error: error instanceof Error ? error.message : 'No se pudo registrar la venta de convención.' });
+  }
+});
+
+router.post('/convention-sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: AuthRequest, res) => {
+  try {
+    const {
+      items,
+      payments,
+      tradeIns,
+      customerName = 'Walk-in Customer',
+      customerEmail = '',
+      customerPhone = '',
+      customerId,
+    } = req.body as {
+      items?: Array<{ productId?: unknown; variantId?: unknown; quantity?: unknown; finalPrice?: unknown; reason?: unknown; variantName?: unknown }>;
+      payments?: Array<{ method?: unknown; amount?: unknown }>;
+      tradeIns?: Array<{ kind?: unknown; name?: unknown; value?: unknown; destination?: unknown; resalePrice?: unknown; photoUrl?: unknown }>;
+      customerName?: string;
+      customerEmail?: string;
+      customerPhone?: string;
+      customerId?: string;
+    };
+
+    if (!Array.isArray(items) || items.length === 0 || !Array.isArray(payments) || !Array.isArray(tradeIns)) {
+      return res.status(400).json({ error: 'La venta requiere productos, pagos y artículos de intercambio válidos.' });
+    }
+    if (payments.some((payment) => payment.method === 'CARD' && Number(payment.amount) > 0)) {
+      return res.status(409).json({ error: 'El pago mixto con tarjeta requiere completar la integración C2C.' });
+    }
+    if (payments.some((payment) => !['CASH', 'TRANSFER'].includes(String(payment.method)) || !Number.isSafeInteger(Number(payment.amount)) || Number(payment.amount) <= 0)) {
+      return res.status(400).json({ error: 'Los pagos deben ser montos enteros positivos en efectivo o transferencia.' });
+    }
+    if (tradeIns.some((item) =>
+      typeof item.kind !== 'string' || !item.kind.trim() ||
+      typeof item.name !== 'string' || !item.name.trim() ||
+      !Number.isSafeInteger(Number(item.value)) || Number(item.value) <= 0 ||
+      !['inventory', 'personal'].includes(String(item.destination)) ||
+      (item.resalePrice !== undefined && (!Number.isSafeInteger(Number(item.resalePrice)) || Number(item.resalePrice) <= 0)) ||
+      (item.photoUrl !== undefined && (typeof item.photoUrl !== 'string' || item.photoUrl.length > 2048))
+    )) {
+      return res.status(400).json({ error: 'Uno o más artículos de intercambio tienen datos inválidos.' });
+    }
+
+    if (customerId) {
+      const customer = await prisma.user.findUnique({ where: { id: customerId }, select: { id: true } });
+      if (!customer) return res.status(404).json({ error: 'Cliente no encontrado.' });
+    }
+
+    const orderItems: Array<Record<string, unknown> & { productId: string; variantId: string | null; quantity: number; finalPrice: number }> = [];
+    let subtotal = 0;
+    let discount = 0;
+
+    for (const item of items) {
+      if (typeof item.productId !== 'string' || !item.productId.trim() || !Number.isSafeInteger(item.quantity) || Number(item.quantity) <= 0) {
+        return res.status(400).json({ error: 'Cada producto requiere un ID y una cantidad entera positiva.' });
+      }
+
+      const product = await prisma.product.findUnique({ where: { id: item.productId }, include: { variants: true } });
+      if (!product) return res.status(404).json({ error: `Producto no encontrado: ${item.productId}` });
+      if (product.isPresale) return res.status(400).json({ error: 'Las preventas no se pueden incluir en ventas de convención.' });
+
+      const variant = typeof item.variantId === 'string'
+        ? product.variants.find((candidate) => candidate.id === item.variantId)
+        : null;
+      if (item.variantId != null && !variant) return res.status(400).json({ error: `Variante no encontrada para ${product.name}.` });
+      const tcgVariant = variant?.qualityCode ? variant : null;
+      const quantity = Number(item.quantity);
+      const availableStock = tcgVariant ? tcgVariant.stock : product.stock;
+      if (availableStock < quantity) {
+        return res.status(409).json({ error: `Stock insuficiente para ${product.name}. Disponible: ${availableStock}` });
+      }
+
+      const basePrice = tcgVariant?.price != null ? Number(tcgVariant.price) : Number(product.price);
+      const pricing = calculateProductPricing(basePrice, product.discountPercent, false);
+      const listPrice = Math.round(pricing.originalPrice);
+      const finalPrice = item.finalPrice == null ? Math.round(pricing.discountedPrice) : Number(item.finalPrice);
+      if (!Number.isSafeInteger(finalPrice) || finalPrice <= 0) {
+        return res.status(400).json({ error: `Precio final inválido para ${product.name}.` });
+      }
+      const reason = item.reason == null ? null : String(item.reason);
+      if (reason !== null && !['Cliente frecuente', 'Volumen', 'Condición', 'Competencia', 'Otro'].includes(reason)) {
+        return res.status(400).json({ error: `Motivo de negociación inválido para ${product.name}.` });
+      }
+
+      subtotal += listPrice * quantity;
+      discount += (listPrice - finalPrice) * quantity;
+      orderItems.push({
+        productId: product.id,
+        variantId: variant?.id ?? null,
+        name: product.name,
+        sku: tcgVariant?.sku || product.sku,
+        price: finalPrice,
+        listPrice,
+        finalPrice,
+        reason,
+        approvedBy: null,
+        cost: Number(product.cost),
+        quantity,
+        variantName: typeof item.variantName === 'string'
+          ? item.variantName
+          : tcgVariant ? `Calidad: ${tcgVariant.qualityCode}` : null,
+      });
+    }
+
+    const total = Math.round(subtotal - discount);
+    const tradeInTotal = tradeIns.reduce((sum, item) => sum + Number(item.value), 0);
+    const paymentTotal = payments.reduce((sum, payment) => sum + Number(payment.amount), 0);
+    if (Math.round(total - tradeInTotal - paymentTotal) !== 0) {
+      return res.status(422).json({ error: 'La venta no cuadra. Ajusta pagos o intercambio hasta dejar el saldo en $0.' });
+    }
+
+    const order = await prisma.$transaction(async (tx) => {
+      const created = await tx.order.create({
+        data: {
+          orderNumber: generatePOSOrderNumber(),
+          userId: customerId || null,
+          customerName,
+          customerEmail,
+          customerPhone,
+          subtotal,
+          tax: 0,
+          shipping: 0,
+          discount,
+          total,
+          status: 'DELIVERED',
+          source: 'POS',
+          origin: 'convencion',
+          notes: 'Venta de convención',
+          items: { create: orderItems as any },
+          payments: {
+            create: payments.map((payment) => ({
+              method: String(payment.method),
+              status: 'APPROVED',
+              amount: Number(payment.amount),
+              paidAt: new Date(),
+            })),
+          },
+          tradeIns: {
+            create: tradeIns.map((item) => ({
+              kind: String(item.kind).trim(),
+              name: String(item.name).trim(),
+              value: Number(item.value),
+              destination: String(item.destination),
+              resalePrice: item.resalePrice == null ? null : Number(item.resalePrice),
+              photoUrl: typeof item.photoUrl === 'string' ? item.photoUrl : null,
+            })),
+          },
+        },
+        include: { items: true, payments: true, tradeIns: true },
+      });
+
+      for (const item of orderItems) {
+        const tcgVariant = item.variantId
+          ? await tx.productVariant.findFirst({
+              where: { id: item.variantId, productId: item.productId, qualityCode: { not: null } },
+              select: { id: true },
+            })
+          : null;
+        if (tcgVariant) {
+          const updated = await tx.productVariant.updateMany({
+            where: { id: tcgVariant.id, productId: item.productId, stock: { gte: item.quantity } },
+            data: { stock: { decrement: item.quantity } },
+          });
+          if (!updated.count) throw new Error(`Stock insuficiente para la variante de ${item.name}.`);
+        } else {
+          const updated = await tx.product.updateMany({
+            where: { id: item.productId, stock: { gte: item.quantity } },
+            data: { stock: { decrement: item.quantity } },
+          });
+          if (!updated.count) throw new Error(`Stock insuficiente para ${item.name}.`);
+        }
+      }
+      return created;
+    });
+
+    return res.status(201).json({
+      ...order,
+      subtotal: Number(order.subtotal),
+      discount: Number(order.discount),
+      total: Number(order.total),
+      change: 0,
+      items: order.items.map((item) => ({ ...item, price: Number(item.price), cost: Number(item.cost) })),
+    });
+  } catch (error) {
+    console.error('Create convention POS sale error:', error);
+    const message = error instanceof Error ? error.message : 'No se pudo registrar la venta de convención.';
+    return res.status(message.startsWith('Stock insuficiente') ? 409 : 500).json({ error: message });
   }
 });
 
@@ -1071,10 +1566,23 @@ router.post('/getnet/status', authenticate, requireRole('ADMIN', 'STAFF'), async
             });
 
             if (!product?.isPresale) {
-              await tx.product.update({
-                where: { id: item.productId },
-                data: { stock: { increment: item.quantity } },
-              });
+              const tcgVariant = item.variantId
+                ? await tx.productVariant.findFirst({
+                    where: { id: item.variantId, productId: item.productId, qualityCode: { not: null } },
+                    select: { id: true },
+                  })
+                : null;
+              if (tcgVariant) {
+                await tx.productVariant.update({
+                  where: { id: tcgVariant.id },
+                  data: { stock: { increment: item.quantity } },
+                });
+              } else {
+                await tx.product.update({
+                  where: { id: item.productId },
+                  data: { stock: { increment: item.quantity } },
+                });
+              }
             }
           }
 

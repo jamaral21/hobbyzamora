@@ -5,9 +5,13 @@ import { Button } from '../design-system/Button';
 interface POSCartItem {
   id: string;
   name: string;
+  sku?: string;
+  variantLabel?: string;
   price: number;
+  listPrice?: number;
   originalPrice?: number;
   discountPercent?: number;
+  finalPrice?: number;
   quantity: number;
 }
 
@@ -16,10 +20,12 @@ export interface POSCartProps {
   onUpdateQuantity: (id: string, quantity: number) => void;
   onRemove: (id: string) => void;
   onCheckout: () => void;
+  onNegotiate: (id?: string) => void;
   onClear: () => void;
+  checkoutLabel?: string;
 }
 
-export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onClear }: POSCartProps) {
+export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onNegotiate, onClear, checkoutLabel = 'Terminar orden' }: POSCartProps) {
   const total = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const subtotal = items.reduce((sum, item) => sum + (item.originalPrice ?? item.price) * item.quantity, 0);
   const discount = subtotal - total;
@@ -61,18 +67,36 @@ export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onClear
               key={item.id}
               className="flex items-center gap-3 p-3 bg-secondary/50 rounded-lg group"
             >
-              <div className="flex-1 min-w-0">
+              <button
+                type="button"
+                onClick={() => onNegotiate(item.id)}
+                className="flex-1 min-w-0 text-left"
+                aria-label={`Negociar precio de ${item.name}`}
+              >
                 <p className="text-sm text-foreground truncate">{item.name}</p>
-                {item.originalPrice != null && item.originalPrice > item.price && (
+                {item.variantLabel && <p className="text-xs font-medium text-primary">{item.variantLabel}</p>}
+                {item.sku && <p className="text-[10px] text-muted-foreground">SKU: {item.sku}</p>}
+                {item.finalPrice !== undefined && item.listPrice !== undefined && item.finalPrice !== item.listPrice ? (
+                  <>
+                    <p className="text-[10px] text-muted-foreground line-through">
+                      ${item.listPrice.toLocaleString('es-CL')} lista
+                    </p>
+                    <p className="text-xs font-medium text-yellow-400">
+                      ${item.price.toLocaleString('es-CL')} · {item.price < item.listPrice ? 'Negociado −' : 'Negociado +'}{Math.round((Math.abs(item.listPrice - item.price) / item.listPrice) * 100)}%
+                    </p>
+                  </>
+                ) : item.originalPrice != null && item.originalPrice > item.price ? (
                   <p className="text-[10px] text-muted-foreground line-through">
                     ${item.originalPrice.toLocaleString('es-CL')} c/u
                   </p>
+                ) : null}
+                {!(item.finalPrice !== undefined && item.listPrice !== undefined && item.finalPrice !== item.listPrice) && (
+                  <p className={`text-xs ${item.discountPercent ? 'text-red-500' : 'text-muted-foreground'}`}>
+                    ${item.price.toLocaleString('es-CL')} c/u
+                    {item.discountPercent ? ` · -${item.discountPercent}%` : ''}
+                  </p>
                 )}
-                <p className={`text-xs ${item.discountPercent ? 'text-red-500' : 'text-muted-foreground'}`}>
-                  ${item.price.toLocaleString('es-CL')} c/u
-                  {item.discountPercent ? ` · -${item.discountPercent}%` : ''}
-                </p>
-              </div>
+              </button>
 
               {/* Quantity Stepper */}
               <div className="flex items-center gap-0 bg-background rounded-lg border border-border overflow-hidden">
@@ -99,6 +123,7 @@ export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onClear
 
               <button
                 onClick={() => onRemove(item.id)}
+                aria-label={`Quitar ${item.name}`}
                 className="p-1.5 text-muted-foreground/50 hover:text-destructive transition-colors opacity-0 group-hover:opacity-100"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -109,15 +134,15 @@ export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onClear
       </div>
 
       <div className="border-t border-border pt-4 space-y-3">
-        {discount > 0 && (
+        {discount !== 0 && (
           <div className="space-y-1.5 text-sm">
             <div className="flex justify-between text-muted-foreground">
               <span>Subtotal</span>
               <span className="tabular-nums">${subtotal.toLocaleString('es-CL')}</span>
             </div>
-            <div className="flex justify-between text-emerald-600">
-              <span>Descuento</span>
-              <span className="tabular-nums">-${discount.toLocaleString('es-CL')}</span>
+            <div className={`flex justify-between ${discount > 0 ? 'text-emerald-600' : 'text-yellow-400'}`}>
+              <span>{discount > 0 ? 'Descuento' : 'Recargo'}</span>
+              <span className="tabular-nums">{discount > 0 ? '−' : '+'}${Math.abs(discount).toLocaleString('es-CL')}</span>
             </div>
           </div>
         )}
@@ -134,7 +159,17 @@ export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onClear
           onClick={onCheckout}
           disabled={items.length === 0}
         >
-          Cobrar
+          {checkoutLabel}
+        </Button>
+        <Button
+          type="button"
+          fullWidth
+          variant="outline"
+          size="lg"
+          onClick={() => onNegotiate()}
+          disabled={items.length === 0}
+        >
+          Negociar
         </Button>
       </div>
     </Card>
