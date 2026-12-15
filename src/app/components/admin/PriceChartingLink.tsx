@@ -1,21 +1,30 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link2, Loader2, Search, Unlink } from 'lucide-react';
-import { tcgVariantAPI, type PokeWalletCandidate, type PriceChartingCandidate } from '../../lib/api';
+import { marketProviderAPI, tcgVariantAPI, type PokeWalletCandidate, type PriceChartingCandidate } from '../../lib/api';
 
-export function PriceChartingLink({ productId, variantId, productName, initialId }: {
+export function PriceChartingLink({ productId, variantId, productName, initialId, initialProvider = 'PRICECHARTING' }: {
   productId: string;
   variantId: string;
   productName: string;
   initialId?: string | null;
+  initialProvider?: 'PRICECHARTING' | 'POKEWALLET';
 }) {
-  const [provider, setProvider] = useState<'PRICECHARTING' | 'POKEWALLET'>('PRICECHARTING');
+  const [provider, setProvider] = useState<'PRICECHARTING' | 'POKEWALLET'>(initialProvider);
   const [game, setGame] = useState('pokemon');
   const [linkedId, setLinkedId] = useState(initialId ?? null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState(productName);
   const [candidates, setCandidates] = useState<Array<PriceChartingCandidate | PokeWalletCandidate> | null>(null);
+  const [pokeWalletSearch, setPokeWalletSearch] = useState<{ searchQuery: string; searchGame: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (initialId) return;
+    let active = true;
+    marketProviderAPI.get().then((config) => { if (active) setProvider(config.provider); }).catch(() => {});
+    return () => { active = false; };
+  }, [initialId]);
 
   const search = async () => {
     setBusy(true);
@@ -26,6 +35,7 @@ export function PriceChartingLink({ productId, variantId, productName, initialId
         ? await tcgVariantAPI.searchPokeWallet(game, query.trim())
         : await tcgVariantAPI.searchPriceCharting(query.trim());
       setCandidates(result.candidates);
+      setPokeWalletSearch(provider === 'POKEWALLET' ? { searchQuery: query.trim(), searchGame: game } : null);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'No se pudo buscar.');
     } finally {
@@ -38,7 +48,7 @@ export function PriceChartingLink({ productId, variantId, productName, initialId
     setError('');
     try {
       const result = provider === 'POKEWALLET'
-        ? await tcgVariantAPI.setPokeWalletId(productId, variantId, id)
+        ? await tcgVariantAPI.setPokeWalletId(productId, variantId, id, id ? pokeWalletSearch ?? undefined : undefined)
         : await tcgVariantAPI.setPriceChartingId(productId, variantId, id);
       setLinkedId(provider === 'POKEWALLET'
         ? (result as { externalId: string | null }).externalId

@@ -132,7 +132,7 @@ export function NegotiatePricePanel({
                 : `${formatPrice(item.marketPrice)}${item.marketCurrency && item.marketCurrency !== 'CLP' ? ` ${item.marketCurrency}` : ''}`}
             </p>
             <p className="text-xs text-muted-foreground">
-              {item.marketPrice == null ? 'PriceCharting' : `PriceCharting · ${formatAge(item.marketUpdatedAt)}`}
+              {item.marketPrice == null ? 'Sin dato de mercado' : `Mercado · ${formatAge(item.marketUpdatedAt)}`}
               {clpMarketPrice != null && item.marketCurrency && item.marketCurrency !== 'CLP' ? ` · convertido desde ${item.marketCurrency}` : ''}
             </p>
           </Card>

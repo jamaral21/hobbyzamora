@@ -6,7 +6,7 @@ import { Card } from '../design-system/Card';
 import { Input } from '../design-system/Input';
 import { Modal } from '../design-system/Modal';
 import { SegmentedControl } from '../design-system/SegmentedControl';
-import { productsAPI, posAPI, tradeInAPI, type PriceChartingCandidate, type Product } from '../../lib/api';
+import { marketProviderAPI, productsAPI, posAPI, tradeInAPI, type MarketProvider, type PriceChartingCandidate, type Product } from '../../lib/api';
 import type { POSTradeIn } from '../../lib/store';
 import { calculateStoreTradeInOffer, calculateTcgTradeInOffer, expectedTradeInMargin } from '../../lib/tradeInPricing';
 
@@ -56,8 +56,11 @@ export function TradeInAppraisal({
   const [settingsError, setSettingsError] = useState('');
   const [query, setQuery] = useState('');
   const [language, setLanguage] = useState<'ALL' | 'EN' | 'JP'>('ALL');
+  const [marketProvider, setMarketProvider] = useState<MarketProvider | null>(null);
+  const [game, setGame] = useState('pokemon');
   const [cardResults, setCardResults] = useState<PriceChartingCandidate[]>([]);
   const [productResults, setProductResults] = useState<Product[]>([]);
+  const [searchedProductQuery, setSearchedProductQuery] = useState('');
   const [retryNonce, setRetryNonce] = useState(0);
   const [selectedCard, setSelectedCard] = useState<PriceChartingCandidate | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -91,11 +94,14 @@ export function TradeInAppraisal({
     tradeInAPI.getSettings()
       .then((result) => { if (active) { setSettings(result); setSettingsError(''); } })
       .catch((requestError) => { if (active) setSettingsError(requestError instanceof Error ? requestError.message : 'No se pudo cargar la configuración de tasación.'); });
+    marketProviderAPI.get()
+      .then((result) => { if (active) setMarketProvider(result.provider); })
+      .catch(() => { if (active) setError('No se pudo cargar el proveedor de precios. Puedes tasar a mano.'); });
     return () => { active = false; };
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen || mobileStep !== 'search' || kind === 'Otra cosa' || query.trim().length < 3) {
+    if (!isOpen || mobileStep !== 'search' || kind === 'Otra cosa' || query.trim().length < 3 || (kind === 'Carta TCG' && !marketProvider)) {
       setSearching(false);
       setCardResults([]);
       setProductResults([]);
@@ -107,11 +113,14 @@ export function TradeInAppraisal({
       setError('');
       try {
         if (kind === 'Carta TCG') {
-          const result = await tradeInAPI.searchCards(query.trim(), language);
+          const result = await tradeInAPI.searchCards(query.trim(), marketProvider === 'POKEWALLET' ? 'ALL' : language, game);
           if (active) setCardResults(result.candidates);
         } else {
           const result = await posAPI.getProducts(query.trim());
-          if (active) setProductResults(result.filter((product) => !product.isPresale).slice(0, 20));
+          if (active) {
+            setProductResults(result.filter((product) => !product.isPresale).slice(0, 20));
+            setSearchedProductQuery(query.trim());
+          }
         }
       } catch (requestError) {
         if (active) setError(requestError instanceof Error ? requestError.message : 'La búsqueda no está disponible.');
@@ -120,7 +129,7 @@ export function TradeInAppraisal({
       }
     }, 400);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [isOpen, kind, language, mobileStep, query, retryNonce]);
+  }, [isOpen, kind, language, game, marketProvider, mobileStep, query, retryNonce]);
 
   useEffect(() => {
     if (!cameraOpen) return;
@@ -177,10 +186,12 @@ export function TradeInAppraisal({
   const selectedMarketCents = selectedCard
     ? (isGraded ? selectedCard.gradedPriceCents : selectedCard.loosePriceCents)
     : null;
+  const marketRate = selectedCard?.currency === 'EUR' ? settings?.eurClpRate : settings?.usdClpRate;
+  const currencySettings = settings ? { ...settings, usdClpRate: marketRate ?? null } : null;
   const tcgConditionForCalc = isGraded ? 'NM' : tcgCondition;
   const tcgOffer = calculateTcgTradeInOffer({
     marketPriceCents: selectedMarketCents,
-    settings,
+    settings: currencySettings,
     condition: tcgConditionForCalc,
     inStock: matchedStock,
   });
@@ -190,8 +201,8 @@ export function TradeInAppraisal({
   const suggestedOffer = kind === 'Carta TCG' ? tcgOffer : kind === 'Producto de tienda' ? storeOffer : null;
   const value = Number(valueInput);
   const resalePrice = Number(resaleInput);
-  const expectedResale = kind === 'Carta TCG' && selectedMarketCents != null && settings?.usdClpRate
-    ? Math.round((selectedMarketCents / 100) * settings.usdClpRate)
+  const expectedResale = kind === 'Carta TCG' && selectedMarketCents != null && marketRate
+    ? Math.round((selectedMarketCents / 100) * marketRate)
     : kind === 'Producto de tienda' && selectedProduct ? Number(selectedProduct.price) : null;
   const margin = expectedTradeInMargin(expectedResale, value);
   const fixedInventory = kind !== 'Otra cosa';
@@ -208,6 +219,7 @@ export function TradeInAppraisal({
     setQuery('');
     setCardResults([]);
     setProductResults([]);
+    setSearchedProductQuery('');
     setSelectedCard(null);
     setSelectedProduct(null);
     setMatchedStock(0);
@@ -242,7 +254,9 @@ export function TradeInAppraisal({
     setValueInput('');
     setMobileStep('appraise');
     try {
-      const { stock } = await tradeInAPI.getLinkedStock(candidate.id);
+      const { stock } = candidate.provider === 'POKEWALLET'
+        ? await tradeInAPI.getLinkedStock(candidate.id, 'POKEWALLET')
+        : await tradeInAPI.getLinkedStock(candidate.id);
       setMatchedStock(stock);
     } catch {
       setMatchedStock(0);
@@ -263,7 +277,7 @@ export function TradeInAppraisal({
 
   const updateTcgCondition = (condition: TcgCondition) => {
     setTcgCondition(condition);
-    const offer = calculateTcgTradeInOffer({ marketPriceCents: selectedMarketCents, settings, condition, inStock: matchedStock });
+    const offer = calculateTcgTradeInOffer({ marketPriceCents: selectedMarketCents, settings: currencySettings, condition, inStock: matchedStock });
     setValueInput(offer ? String(offer) : '');
   };
 
@@ -344,16 +358,23 @@ export function TradeInAppraisal({
       />
       {kind !== 'Otra cosa' && (
         <>
-          {kind === 'Carta TCG' && (
+          {kind === 'Carta TCG' && marketProvider === 'PRICECHARTING' && (
             <label className="block text-sm text-muted-foreground">Idioma
               <select aria-label="Idioma de carta" value={language} onChange={(event) => setLanguage(event.target.value as 'ALL' | 'EN' | 'JP')} className="mt-1 min-h-11 w-full rounded-lg border border-border bg-input-background px-3 text-foreground">
                 <option value="ALL">Todos</option><option value="EN">Inglés</option><option value="JP">Japonés</option>
               </select>
             </label>
           )}
+          {kind === 'Carta TCG' && marketProvider === 'POKEWALLET' && (
+            <label className="block text-sm text-muted-foreground">Juego
+              <select aria-label="Juego TCG" value={game} onChange={(event) => setGame(event.target.value)} className="mt-1 min-h-11 w-full rounded-lg border border-border bg-input-background px-3 text-foreground">
+                <option value="pokemon">Pokémon</option><option value="one-piece">One Piece</option><option value="mtg">Magic: The Gathering</option><option value="yugioh">Yu-Gi-Oh!</option><option value="lorcana">Lorcana</option><option value="star-wars-unlimited">Star Wars Unlimited</option>
+              </select>
+            </label>
+          )}
           <div className="relative">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <input ref={searchInputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={kind === 'Carta TCG' ? 'Nombre o número, mínimo 3 caracteres' : 'Nombre del producto, mínimo 3 caracteres'} className="min-h-11 w-full rounded-lg border border-border bg-input-background pl-9 pr-3 text-foreground" />
+            <input ref={searchInputRef} value={query} onChange={(event) => { setQuery(event.target.value); setCardResults([]); setProductResults([]); setSearchedProductQuery(''); setMobileStep('search'); }} placeholder={kind === 'Carta TCG' ? 'Nombre o número, mínimo 3 caracteres' : 'Nombre del producto, mínimo 3 caracteres'} className="min-h-11 w-full rounded-lg border border-border bg-input-background pl-9 pr-3 text-foreground" />
           </div>
           {query.trim().length < 3 && <p className="text-xs text-muted-foreground">Escribe al menos 3 caracteres. Buscaremos 400 ms después de dejar de escribir.</p>}
           {searching && <p className="inline-flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Buscando…</p>}
@@ -364,7 +385,7 @@ export function TradeInAppraisal({
                   <button type="button" onClick={() => void selectCard(candidate)} className="w-full p-3 text-left hover:bg-secondary">
                     <span className="block font-medium text-foreground">{candidate.name}</span>
                     <span className="block text-xs text-muted-foreground">{candidate.collection}{candidate.number ? ` · #${candidate.number}` : ''} · {candidate.language ?? 'Idioma sin dato'}</span>
-                    <span className="mt-1 block text-xs text-accent">Loose: {candidate.loosePriceCents == null ? 'sin precio' : `US$ ${(candidate.loosePriceCents / 100).toFixed(2)}`} · Graded: {candidate.gradedPriceCents == null ? 'sin precio' : `US$ ${(candidate.gradedPriceCents / 100).toFixed(2)}`}</span>
+                    <span className="mt-1 block text-xs text-accent">Loose: {candidate.loosePriceCents == null ? 'sin precio' : `${(candidate.loosePriceCents / 100).toFixed(2)} ${candidate.currency || 'USD'}`} · Graded: {candidate.gradedPriceCents == null ? 'sin precio' : `${(candidate.gradedPriceCents / 100).toFixed(2)} ${candidate.currency || 'USD'}`}</span>
                   </button>
                 </li>
               ))}
@@ -381,8 +402,11 @@ export function TradeInAppraisal({
               ))}
             </ul>
           )}
+          {kind === 'Producto de tienda' && query.trim().length >= 3 && !searching && searchedProductQuery === query.trim() && productResults.length === 0 && !error && (
+            <p role="status" className="rounded border border-dashed border-border p-3 text-sm text-muted-foreground">No se encontraron productos disponibles para esa búsqueda.</p>
+          )}
           {error && <div role="alert" className="space-y-2 rounded border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"><p>{error}</p><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" className="min-h-11" onClick={() => { setError(''); setRetryNonce((value) => value + 1); }}>Reintentar</Button>{kind === 'Carta TCG' && <Button type="button" variant="outline" className="min-h-11" onClick={() => { setManualTcg(true); setSelectedCard(null); setError(''); setValueInput(''); setMobileStep('appraise'); }}>Tasar a mano</Button>}</div></div>}
-          {kind === 'Carta TCG' && !searching && query.trim().length >= 3 && cardResults.length === 0 && !error && <Button type="button" variant="outline" className="min-h-11" onClick={() => { setManualTcg(true); setManualCardName(query.trim()); setValueInput(''); setMobileStep('appraise'); }}>Sin resultados · Tasar a mano</Button>}
+          {kind === 'Carta TCG' && !selectedCard && !manualTcg && !searching && query.trim().length >= 3 && cardResults.length === 0 && !error && <Button type="button" variant="outline" className="min-h-11" onClick={() => { setManualTcg(true); setManualCardName(query.trim()); setValueInput(''); setMobileStep('appraise'); }}>Sin resultados · Tasar a mano</Button>}
         </>
       )}
       {cameraOpen && <div className="space-y-2"><video ref={videoRef} className="max-h-56 w-full rounded-lg bg-black" playsInline muted /><Button type="button" variant="outline" className="min-h-11" onClick={() => setCameraOpen(false)}>Cerrar cámara</Button></div>}
@@ -395,10 +419,10 @@ export function TradeInAppraisal({
       {settingsError && <p role="alert" className="text-xs text-amber-400">No se cargó la configuración; puedes tasar a mano. {settingsError}</p>}
       {kind === 'Carta TCG' && (
         <>
-          {selectedCard ? <div className="rounded border border-border p-3"><p className="font-medium text-foreground">{selectedCard.name}</p><p className="text-xs text-muted-foreground">{selectedCard.collection}{selectedCard.number ? ` · #${selectedCard.number}` : ''} · {selectedCard.language ?? 'Idioma sin dato'}</p><p className="text-xs text-muted-foreground">Stock con vínculo PriceCharting: {matchedStock}</p></div> : <Input label="Carta para tasar a mano" value={manualCardName} onChange={(event) => setManualCardName(event.target.value)} maxLength={200} />}
+          {selectedCard ? <div className="rounded border border-border p-3"><p className="font-medium text-foreground">{selectedCard.name}</p><p className="text-xs text-muted-foreground">{selectedCard.collection}{selectedCard.number ? ` · #${selectedCard.number}` : ''} · {selectedCard.language ?? 'Idioma sin dato'}</p><p className="text-xs text-muted-foreground">Stock con vínculo {selectedCard.provider === 'POKEWALLET' ? 'PokéWallet' : 'PriceCharting'}: {matchedStock}</p></div> : <Input label="Carta para tasar a mano" value={manualCardName} onChange={(event) => setManualCardName(event.target.value)} maxLength={200} />}
           <label className="flex min-h-11 items-center gap-3 text-sm text-foreground"><input type="checkbox" checked={isGraded} onChange={(event) => setIsGraded(event.target.checked)} /> Gradeada</label>
           {isGraded ? <label className="block text-sm text-muted-foreground">Grado PSA<select value={grade} onChange={(event) => setGrade(event.target.value as typeof grade)} className="mt-1 min-h-11 w-full rounded border border-border bg-input-background px-3 text-foreground">{['10', '9', '8', '7', '6'].map((value) => <option key={value} value={value}>PSA {value}</option>)}</select></label> : <label className="block text-sm text-muted-foreground">Estado<select value={tcgCondition} onChange={(event) => updateTcgCondition(event.target.value as TcgCondition)} className="mt-1 min-h-11 w-full rounded border border-border bg-input-background px-3 text-foreground">{TCG_CONDITIONS.map(({ code, label }) => <option key={code} value={code}>{label}</option>)}</select></label>}
-          <p className="text-xs text-muted-foreground">{selectedMarketCents == null ? 'Sin precio de mercado. Ingresa una oferta manual.' : settings?.usdClpRate ? `US$ ${(selectedMarketCents / 100).toFixed(2)} → ${money((selectedMarketCents / 100) * settings.usdClpRate)} CLP → estado ${settings.tcgConditionPercentages[tcgConditionForCalc]}% → intercambio ${matchedStock >= (settings?.highStockThreshold ?? Infinity) ? settings?.tcgHighStockTradeInPercent : settings?.tcgTradeInPercent}%` : 'Falta configurar el tipo de cambio USD→CLP. Puedes tasar a mano.'}</p>
+          <p className="text-xs text-muted-foreground">{selectedMarketCents == null ? 'Sin precio de mercado. Ingresa una oferta manual.' : marketRate && settings ? `${(selectedMarketCents / 100).toFixed(2)} ${selectedCard?.currency || 'USD'} → ${money((selectedMarketCents / 100) * marketRate)} CLP → estado ${settings.tcgConditionPercentages[tcgConditionForCalc]}% → intercambio ${matchedStock >= settings.highStockThreshold ? settings.tcgHighStockTradeInPercent : settings.tcgTradeInPercent}%` : `Falta configurar el tipo de cambio ${selectedCard?.currency || 'USD'}→CLP. Puedes tasar a mano.`}</p>
           {expectedResale != null && margin != null && <p className={margin >= 0 ? 'text-xs text-emerald-400' : 'text-xs text-amber-400'}>{margin >= 0 ? `Margen esperado ${money(margin)}` : `Sin margen: baja la oferta ${money(-margin)}`}</p>}
         </>
       )}

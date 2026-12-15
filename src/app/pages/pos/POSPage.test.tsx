@@ -85,31 +85,43 @@ describe('negociación de precios en el POS', () => {
     });
   });
 
-  it('aplica el precio y vuelve al carrito en teléfono', () => {
+  it('aplica el precio en teléfono y mantiene intercambio y pagos en la misma vista', () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
     renderPOS();
 
     fireEvent.change(screen.getByLabelText('Precio final en pesos chilenos'), { target: { value: '7500' } });
     fireEvent.click(screen.getByRole('button', { name: 'Aplicar precio' }));
 
-    expect(screen.getByTestId('path').textContent).toBe('/pos');
+    expect(screen.getByTestId('path').textContent).toBe('/pos/negociar');
+    expect(screen.getByRole('button', { name: '+ Agregar artículo recibido' })).toBeTruthy();
+    expect(screen.getByText('Pagos y saldo')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Ir a pagos' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Negociar', exact: true })).toBeNull();
     expect(usePOSCartStore.getState().items[0]).toMatchObject({ price: 7500, finalPrice: 7500 });
   });
 
-  it('abre el panel en modal y mantiene carrito y saldo visibles en tablet', () => {
+  it('muestra los artículos recibidos encima de pagos y saldo', () => {
+    renderPOS();
+    const addReceivedItem = screen.getByRole('button', { name: '+ Agregar artículo recibido' });
+    const paymentsHeading = screen.getByText('Pagos y saldo');
+    expect(addReceivedItem.compareDocumentPosition(paymentsHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('muestra negociación, intercambio y saldo en una sola vista en tablet', () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 800 });
     renderPOS();
 
-    expect(document.querySelector('.backdrop-blur-sm')).toBeTruthy();
+    expect(document.querySelector('.backdrop-blur-sm')).toBeNull();
+    expect(screen.getByRole('button', { name: '+ Agregar artículo recibido' })).toBeTruthy();
     expect(screen.getByText('Pagos y saldo')).toBeTruthy();
     expect(screen.getByLabelText('Precio final en pesos chilenos')).toBeTruthy();
   });
 
-  it('muestra la negociación en un modal en tablet y conserva el balance detrás', () => {
+  it('no abre una pantalla modal adicional para negociar en tablet', () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 800 });
     renderPOS();
 
-    expect(document.querySelector('.backdrop-blur-sm')).toBeTruthy();
+    expect(document.querySelector('.backdrop-blur-sm')).toBeNull();
     expect(screen.getByText('Pagos y saldo')).toBeTruthy();
     expect(screen.getByLabelText('Precio final en pesos chilenos')).toBeTruthy();
   });
@@ -162,10 +174,11 @@ describe('negociación de precios en el POS', () => {
     expect(usePOSCartStore.getState().items).toHaveLength(1);
   });
 
-  it('al volver al POS dirige una venta de convención al balance antes de confirmarla', () => {
+  it('dirige el checkout de convención a la vista integrada de negociación, intercambio y pagos', () => {
     renderPOS('/pos');
     fireEvent.click(screen.getByRole('button', { name: 'Terminar orden' }));
-    expect(screen.getByTestId('path').textContent).toBe('/pos/convencion');
+    expect(screen.getByTestId('path').textContent).toBe('/pos/negociar');
+    expect(screen.getByRole('button', { name: '+ Agregar artículo recibido' })).toBeTruthy();
     expect(screen.getByText('Pagos y saldo')).toBeTruthy();
   });
 

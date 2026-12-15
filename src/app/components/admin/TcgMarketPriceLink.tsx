@@ -64,6 +64,7 @@ export function TcgMarketPriceLink({ productId, variantId }: { productId: string
         externalId: externalId.trim() || null,
       });
       setHistory((current) => [{ marketPrice: result.market.price, currency: result.market.currency, capturedAt: result.market.updatedAt }, ...current].slice(0, 50));
+      window.dispatchEvent(new CustomEvent('tcg-market-price-updated', { detail: { productId, variantId } }));
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'No se pudo guardar el precio de mercado');
     } finally {

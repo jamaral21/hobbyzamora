@@ -23,9 +23,10 @@ export interface POSCartProps {
   onNegotiate: (id?: string) => void;
   onClear: () => void;
   checkoutLabel?: string;
+  showCheckoutActions?: boolean;
 }
 
-export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onNegotiate, onClear, checkoutLabel = 'Terminar orden' }: POSCartProps) {
+export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onNegotiate, onClear, checkoutLabel = 'Terminar orden', showCheckoutActions = true }: POSCartProps) {
   const total = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const subtotal = items.reduce((sum, item) => sum + (item.originalPrice ?? item.price) * item.quantity, 0);
   const discount = subtotal - total;
@@ -153,24 +154,28 @@ export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onNegot
           </span>
         </div>
 
-        <Button
-          fullWidth
-          size="lg"
-          onClick={onCheckout}
-          disabled={items.length === 0}
-        >
-          {checkoutLabel}
-        </Button>
-        <Button
-          type="button"
-          fullWidth
-          variant="outline"
-          size="lg"
-          onClick={() => onNegotiate()}
-          disabled={items.length === 0}
-        >
-          Negociar
-        </Button>
+        {showCheckoutActions && (
+          <>
+            <Button
+              fullWidth
+              size="lg"
+              onClick={onCheckout}
+              disabled={items.length === 0}
+            >
+              {checkoutLabel}
+            </Button>
+            <Button
+              type="button"
+              fullWidth
+              variant="outline"
+              size="lg"
+              onClick={() => onNegotiate()}
+              disabled={items.length === 0}
+            >
+              Negociar
+            </Button>
+          </>
+        )}
       </div>
     </Card>
   );

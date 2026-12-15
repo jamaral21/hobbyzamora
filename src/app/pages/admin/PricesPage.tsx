@@ -4,7 +4,7 @@ import { Card } from '../../components/design-system/Card';
 import { Badge } from '../../components/design-system/Badge';
 import { Button } from '../../components/design-system/Button';
 import { Modal } from '../../components/design-system/Modal';
-import { pricesAPI, type PriceReviewRow } from '../../lib/api';
+import { marketProviderAPI, pricesAPI, type MarketProvider, type MarketProviderConfig, type PriceReviewRow } from '../../lib/api';
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis, ReferenceLine } from 'recharts';
 import { Check, RotateCcw, Printer, RefreshCw, Settings, TrendingUp, TrendingDown, Minus, Search, X } from 'lucide-react';
 
@@ -20,6 +20,9 @@ const filters = [
 type FilterId = typeof filters[number]['id'];
 
 const money = (value: number) => `$${Math.round(value).toLocaleString('es-CL')}`;
+const marketMoney = (row: PriceReviewRow) => row.marketPrice == null
+  ? 'Sin dato'
+  : `${row.marketPrice.toLocaleString('es-CL', { maximumFractionDigits: 2 })} ${row.marketCurrency || 'USD'}`;
 
 export default function PricesPage() {
   const [filter, setFilter] = useState<FilterId>('review');
@@ -27,12 +30,15 @@ export default function PricesPage() {
   const [counters, setCounters] = useState<Record<FilterId, number>>({ review: 0, up: 0, down: 0, below_cost: 0, labels: 0, all: 0 });
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [syncingVariantId, setSyncingVariantId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selected, setSelected] = useState<PriceReviewRow | null>(null);
   const [history, setHistory] = useState<Array<{ date: string; market: number | null; salePrice: number; cost: number }>>([]);
   const [manualPrice, setManualPrice] = useState('');
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [providerConfig, setProviderConfig] = useState<MarketProviderConfig | null>(null);
+  const [savingProvider, setSavingProvider] = useState(false);
 
   const load = async (nextFilter = filter) => {
     setLoading(true);
@@ -42,7 +48,7 @@ export default function PricesPage() {
       setRows(result.rows);
       setCounters(result.counters);
       setSelectedIds((current) => current.filter((id) => result.rows.some((row) => row.variantId === id)));
-      if (selected && !result.rows.some((row) => row.variantId === selected.variantId)) setSelected(null);
+      setSelected((current) => current ? result.rows.find((row) => row.variantId === current.variantId) ?? null : null);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'No se pudo cargar la revisión de precios');
       setRows([]);
@@ -54,6 +60,22 @@ export default function PricesPage() {
   useEffect(() => { void load(filter); }, [filter]);
 
   useEffect(() => {
+    marketProviderAPI.get().then(setProviderConfig).catch(() => setError('No se pudo cargar el proveedor de precios.'));
+  }, []);
+
+  const changeProvider = async (provider: MarketProvider) => {
+    setSavingProvider(true);
+    setError('');
+    try {
+      setProviderConfig(await marketProviderAPI.save(provider));
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'No se pudo guardar el proveedor de precios.');
+    } finally {
+      setSavingProvider(false);
+    }
+  };
+
+  useEffect(() => {
     if (!selected) return;
     setManualPrice(String(selected.actual));
     let active = true;
@@ -61,7 +83,7 @@ export default function PricesPage() {
       .then((result) => { if (active) setHistory(result.history.map((point) => ({ date: point.date, market: point.market, salePrice: point.salePrice, cost: point.cost }))); })
       .catch(() => { if (active) setHistory([]); });
     return () => { active = false; };
-  }, [selected?.variantId]);
+  }, [selected?.variantId, selected?.marketUpdatedAt]);
 
   const chartData = useMemo(() => history.map((point) => ({
     date: new Date(point.date).toLocaleDateString('es-CL', { day: '2-digit', month: 'short' }),
@@ -125,12 +147,26 @@ export default function PricesPage() {
     setSyncing(true);
     setError('');
     try {
-      await pricesAPI.sync();
+      const result = await pricesAPI.sync();
       await load(filter);
+      if (result.partial) setError(`No se pudo actualizar ${result.failed} variante(s).`);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'La sincronización falló');
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const syncVariant = async (variantId: string) => {
+    setSyncingVariantId(variantId);
+    setError('');
+    try {
+      await pricesAPI.sync(variantId);
+      await load(filter);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'La sincronización de la variante falló');
+    } finally {
+      setSyncingVariantId(null);
     }
   };
 
@@ -156,9 +192,16 @@ export default function PricesPage() {
             <h1 className="mt-1 text-2xl font-semibold text-foreground">Precios en vivo</h1>
             <p className="mt-1 text-sm text-muted-foreground">Historial local · ningún cambio se acepta automáticamente</p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-xs text-muted-foreground">Proveedor de precios
+              <select aria-label="Proveedor de precios global" value={providerConfig?.provider ?? ''} disabled={!providerConfig || savingProvider} onChange={(event) => void changeProvider(event.target.value as MarketProvider)} className="mt-1 block min-h-10 rounded border border-border bg-input px-3 text-sm text-foreground">
+                {!providerConfig && <option value="">Cargando...</option>}
+                <option value="POKEWALLET" disabled={providerConfig ? !providerConfig.configured.POKEWALLET : true}>PokéWallet{providerConfig && !providerConfig.configured.POKEWALLET ? ' (sin credencial)' : ''}</option>
+                <option value="PRICECHARTING" disabled={providerConfig ? !providerConfig.configured.PRICECHARTING : true}>PriceCharting{providerConfig && !providerConfig.configured.PRICECHARTING ? ' (sin credencial)' : ''}</option>
+              </select>
+            </label>
             <Button variant="outline" onClick={() => setError('Configuración de margen disponible próximamente')}><Settings className="h-4 w-4" /> Reglas</Button>
-            <Button onClick={() => void sync()} disabled={syncing}>{syncing ? <RefreshCw className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}{syncing ? 'Sincronizando' : 'Sincronizar ahora'}</Button>
+            <Button onClick={() => void sync()} disabled={syncing || syncingVariantId !== null}>{syncing ? <RefreshCw className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}{syncing ? 'Sincronizando' : 'Sincronizar ahora'}</Button>
           </div>
         </header>
 
@@ -192,16 +235,17 @@ export default function PricesPage() {
                     <th className="px-3 py-3 text-right">Stock</th>
                     <th className="px-3 py-3 text-right">Costo</th>
                     <th className="px-3 py-3 text-right">Actual</th>
-                    <th className="px-3 py-3 text-right">Sugerido</th>
+                    <th className="px-3 py-3 text-right">Mercado</th>
+                    <th className="px-3 py-3 text-right">Sugerido CLP</th>
                     <th className="px-3 py-3 text-right">Cambio</th>
                     <th className="px-3 py-3 text-right">Acción</th>
                   </tr>
                 </thead>
                 <tbody>
                   {loading ? (
-                    <tr><td colSpan={8} className="p-12 text-center text-muted-foreground"><RefreshCw className="mx-auto mb-2 h-5 w-5 animate-spin" /> Cargando precios…</td></tr>
+                    <tr><td colSpan={9} className="p-12 text-center text-muted-foreground"><RefreshCw className="mx-auto mb-2 h-5 w-5 animate-spin" /> Cargando precios…</td></tr>
                   ) : rows.length === 0 ? (
-                    <tr><td colSpan={8} className="p-12 text-center text-muted-foreground">Todo revisado o sin variantes para este filtro.</td></tr>
+                    <tr><td colSpan={9} className="p-12 text-center text-muted-foreground">Todo revisado o sin variantes para este filtro.</td></tr>
                   ) : rows.map((row) => (
                     <tr key={row.variantId} className={`border-b border-border/70 ${selected?.variantId === row.variantId ? 'bg-primary/5' : 'hover:bg-secondary/20'}`}>
                       <td className="px-3 py-3"><input type="checkbox" checked={selectedIds.includes(row.variantId)} onChange={() => toggleSelected(row.variantId)} /></td>
@@ -209,6 +253,7 @@ export default function PricesPage() {
                       <td className="px-3 py-3 text-right font-mono">{row.stock}</td>
                       <td className="px-3 py-3 text-right font-mono">{money(row.cost)}</td>
                       <td className="px-3 py-3 text-right font-mono">{money(row.actual)}</td>
+                      <td className="px-3 py-3 text-right font-mono text-accent"><div className="flex items-center justify-end gap-2"><span>{marketMoney(row)}</span><button type="button" title="Actualizar precio de mercado" aria-label={`Actualizar precio de mercado de ${row.name}`} disabled={syncing || syncingVariantId !== null} onClick={() => void syncVariant(row.variantId)} className="rounded p-2 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${syncingVariantId === row.variantId ? 'animate-spin' : ''}`} /></button></div></td>
                       <td className={`px-3 py-3 text-right font-mono ${row.suggested < row.cost ? 'text-destructive' : 'text-primary'}`}>{money(row.suggested)}</td>
                       <td className="px-3 py-3 text-right"><Badge variant={row.suggested < row.cost ? 'danger' : row.delta >= 5 ? 'success' : row.delta <= -5 ? 'warning' : 'default'}>{row.delta > 0 ? '+' : ''}{row.delta.toFixed(1)}%</Badge></td>
                       <td className="px-3 py-3 text-right">
@@ -236,7 +281,8 @@ export default function PricesPage() {
               <div className="space-y-2 text-sm">
                 <div className="flex justify-between"><span className="text-muted-foreground">Costo</span><span className="font-mono">{money(selected.cost)}</span></div>
                 <div className="flex justify-between"><span className="text-muted-foreground">Actual</span><span className="font-mono">{money(selected.actual)}</span></div>
-                <div className="flex justify-between"><span className="text-muted-foreground">Sugerido</span><span className={`font-mono ${selected.suggested < selected.cost ? 'text-destructive' : 'text-primary'}`}>{money(selected.suggested)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Mercado</span><span className="font-mono text-accent">{marketMoney(selected)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Sugerido CLP</span><span className={`font-mono ${selected.suggested < selected.cost ? 'text-destructive' : 'text-primary'}`}>{money(selected.suggested)}</span></div>
               </div>
 
               {selected.labelNeedsReprint && <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300"><p>La etiqueta impresa dice {money(selected.labelPrice)}. Ahora vale {money(selected.actual)}.</p><Button size="sm" variant="outline" className="mt-2" onClick={() => void reprint([selected.variantId])}><Printer className="h-3.5 w-3.5" /> Reimprimir</Button></div>}

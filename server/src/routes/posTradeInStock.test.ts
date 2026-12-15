@@ -18,6 +18,28 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => vi.restoreAllMocks());
 
 describe('trade-in linked stock', () => {
+  it('sums only stock linked to the exact PokéWallet ID', async () => {
+    database.productVariant.findMany.mockResolvedValue([{ stock: 2 }, { stock: 1 }]);
+    vi.resetModules();
+    const { default: router } = await import('./pos.js');
+    const app = express();
+    app.use('/pos', router);
+    const server = app.listen(0);
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Test server did not bind');
+    try {
+      const response = await fetch(`http://127.0.0.1:${address.port}/pos/trade-in/pokewallet/pk-123/stock`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ stock: 3 });
+      expect(database.productVariant.findMany).toHaveBeenCalledWith({
+        where: { marketProvider: 'POKEWALLET', marketExternalId: 'pk-123', qualityCode: { not: null } },
+        select: { stock: true },
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('sums stock only for variants linked to the exact PriceCharting ID', async () => {
     database.productVariant.findMany.mockResolvedValue([{ stock: 2 }, { stock: 1 }]);
     vi.resetModules();

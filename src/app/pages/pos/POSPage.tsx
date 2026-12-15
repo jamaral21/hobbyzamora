@@ -97,6 +97,13 @@ export default function POSPage() {
   }, []);
 
   useEffect(() => {
+    if (!pathname.endsWith('/convencion')) return;
+    posCart.setConventionSale(true);
+    if (!posCart.negotiationItemId && cartItems[0]) posCart.setNegotiationItemId(cartItems[0].id);
+    navigate('/pos/negociar', { replace: true });
+  }, [pathname]);
+
+  useEffect(() => {
     if (scanMessage) {
       setScanMessage(null);
     }
@@ -230,7 +237,8 @@ export default function POSPage() {
 
   const handleCheckout = () => {
     if (posCart.isConventionSale) {
-      navigate('/pos/convencion');
+      posCart.setNegotiationItemId(posCart.negotiationItemId || cartItems[0]?.id || null);
+      navigate('/pos/negociar');
       return;
     }
     setIsPaymentModalOpen(true);
@@ -457,15 +465,12 @@ export default function POSPage() {
     }
 
     const tradeInTotal = posCart.tradeIns.reduce((sum, item) => sum + item.value, 0);
-    const isPhone = viewportWidth < 640;
-    const isTablet = viewportWidth >= 640 && viewportWidth < 1024;
     const negotiationPanel = (
       <NegotiatePricePanel
         item={negotiationItem}
-        presentation={isPhone ? 'fullscreen' : 'embedded'}
+        presentation="embedded"
         onApply={(price, reason) => {
           posCart.updatePOSItem(negotiationItem.id, { price, finalPrice: price, reason });
-          if (window.innerWidth < 640) navigate('/pos');
         }}
         onClose={() => navigate('/pos')}
         onPrevious={() => {
@@ -484,14 +489,22 @@ export default function POSPage() {
           items={cartItems}
           onUpdateQuantity={handleUpdateQuantity}
           onRemove={handleRemove}
-          onCheckout={handleCheckout}
+          onCheckout={() => document.getElementById('convention-settlement')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
           onNegotiate={handleNegotiate}
           onClear={posCart.clearCart}
+          showCheckoutActions={false}
         />
       </div>
     );
     const balancePanel = (
-      <div className="space-y-3">
+      <div id="convention-settlement" className="scroll-mt-4 space-y-3">
+        <TradeInList
+          items={posCart.tradeIns}
+          onAdd={() => setIsTradeInAppraisalOpen(true)}
+          onChange={(id, updates) => posCart.setTradeIns(posCart.tradeIns.map((item) => item.id === id ? { ...item, ...updates } : item))}
+          onRemove={(id) => posCart.setTradeIns(posCart.tradeIns.filter((item) => item.id !== id))}
+          onMovePersonalToInventory={movePersonalTradeInsToInventory}
+        />
         <SaleBalance
           listTotal={listTotal}
           total={total}
@@ -508,83 +521,6 @@ export default function POSPage() {
           isCardPaymentEnabled={false}
         />
         {paymentError && <p role="alert" className="rounded border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{paymentError}</p>}
-      </div>
-    );
-
-    if (isPhone) return <div className="min-h-screen bg-background">{negotiationPanel}</div>;
-    if (isTablet) {
-      return (
-        <div className="min-h-screen bg-background p-4">
-          <div className="mx-auto grid max-w-5xl gap-4 md:grid-cols-2">
-            {negotiationCart}
-            {balancePanel}
-          </div>
-          <Modal isOpen onClose={() => navigate('/pos')} title="Negociar precio" size="lg" showCloseButton={false}>
-            {negotiationPanel}
-          </Modal>
-        </div>
-      );
-    }
-
-    return (
-      <div className="min-h-screen bg-background p-3 sm:p-5">
-        <div className="mx-auto grid max-w-[1800px] gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(300px,0.8fr)_minmax(320px,1fr)]">
-          {negotiationPanel}
-          {negotiationCart}
-          {balancePanel}
-        </div>
-      </div>
-    );
-  }
-
-  if (pathname.endsWith('/convencion')) {
-    const tradeInTotal = posCart.tradeIns.reduce((sum, item) => sum + item.value, 0);
-    return (
-      <div className="min-h-screen bg-background p-3 pb-6 sm:p-5">
-        <header className="mb-4 flex items-center justify-between gap-3">
-          <div>
-            <h1 className="text-lg font-semibold text-foreground">Venta de convención</h1>
-            <p className="text-xs text-muted-foreground">Intercambio, pagos y saldo</p>
-          </div>
-          <Button type="button" variant="outline" className="min-h-11" onClick={() => navigate('/pos')}>Volver al POS</Button>
-        </header>
-        <div className="mx-auto grid max-w-[1800px] gap-4 md:grid-cols-3">
-          <div className="min-h-[320px]">
-            <POSCart
-              items={cartItems}
-              onUpdateQuantity={handleUpdateQuantity}
-              onRemove={handleRemove}
-              onCheckout={() => navigate('/pos/negociar')}
-              onNegotiate={handleNegotiate}
-              onClear={posCart.clearCart}
-              checkoutLabel="Revisar precios"
-            />
-          </div>
-          <TradeInList
-            items={posCart.tradeIns}
-            onAdd={() => setIsTradeInAppraisalOpen(true)}
-            onChange={(id, updates) => posCart.setTradeIns(posCart.tradeIns.map((item) => item.id === id ? { ...item, ...updates } : item))}
-            onRemove={(id) => posCart.setTradeIns(posCart.tradeIns.filter((item) => item.id !== id))}
-            onMovePersonalToInventory={movePersonalTradeInsToInventory}
-          />
-          <SaleBalance
-            listTotal={listTotal}
-            total={total}
-            tradeInTotal={tradeInTotal}
-            tradeInCount={posCart.tradeIns.length}
-            payments={posCart.payments}
-            onPaymentsChange={posCart.setPayments}
-            onCompleteCash={() => {
-              const paid = posCart.payments.cash + posCart.payments.transfer;
-              posCart.setPayments({ ...posCart.payments, cash: posCart.payments.cash + Math.max(0, total - tradeInTotal - paid) });
-            }}
-            onConfirm={finishNegotiatedSale}
-            isSubmitting={paymentFlowState === 'sending'}
-            isCardPaymentEnabled={false}
-            stickyMobile
-          />
-        </div>
-        {paymentError && <p role="alert" className="mx-auto mt-3 max-w-[1800px] rounded border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{paymentError}</p>}
         <TradeInAppraisal
           isOpen={isTradeInAppraisalOpen}
           onClose={() => setIsTradeInAppraisalOpen(false)}
@@ -596,7 +532,19 @@ export default function POSPage() {
         />
       </div>
     );
+
+    return (
+      <div className="min-h-screen bg-background p-3 pb-6 sm:p-5">
+        <div className="mx-auto grid max-w-[1800px] gap-4 md:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(300px,0.8fr)_minmax(320px,1fr)]">
+          {negotiationPanel}
+          {negotiationCart}
+          <div className="md:col-span-2 lg:col-span-1">{balancePanel}</div>
+        </div>
+      </div>
+    );
   }
+
+  if (pathname.endsWith('/convencion')) return null;
 
   return (
     <div className="h-screen bg-background flex flex-col">

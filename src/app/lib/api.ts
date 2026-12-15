@@ -540,6 +540,8 @@ export const offersSectionAPI = {
     imageUrl: string;
     price: number;
     priceChartingId?: string | null;
+    marketProvider?: string | null;
+    marketExternalId?: string | null;
   }
 
   export interface PokeWalletCandidate {
@@ -559,10 +561,13 @@ export const offersSectionAPI = {
     language: 'EN' | 'JP' | null;
     loosePriceCents: number | null;
     gradedPriceCents: number | null;
+    currency?: 'USD' | 'EUR' | null;
+    provider?: 'PRICECHARTING' | 'POKEWALLET';
   }
 
   export interface TradeInSettings {
     usdClpRate: number | null;
+    eurClpRate?: number | null;
     tcgTradeInPercent: number;
     tcgHighStockTradeInPercent: number;
     highStockThreshold: number;
@@ -584,12 +589,12 @@ export const offersSectionAPI = {
   export const tcgVariantAPI = {
     listAdmin: (productId: string) =>
       fetchAPI<{ variants: TcgVariant[] }>(`/tcg/products/${encodeURIComponent(productId)}/variants`, undefined, 'admin'),
-    create: (productId: string, data: { qualityCode: string; price: number; stock: number; imageUrl: string }) =>
+    create: (productId: string, data: { qualityCode: string; stock: number; imageUrl: string }) =>
       fetchAPI<{ variant: TcgVariant }>(`/tcg/products/${encodeURIComponent(productId)}/variants`, {
         method: 'POST',
         body: JSON.stringify(data),
       }, 'admin'),
-    update: (productId: string, variantId: string, data: { qualityCode: string; price: number; stock: number; imageUrl: string }) =>
+    update: (productId: string, variantId: string, data: { qualityCode: string; stock: number; imageUrl: string }) =>
       fetchAPI<{ variant: TcgVariant }>(`/tcg/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}`, {
         method: 'PUT',
         body: JSON.stringify(data),
@@ -610,10 +615,10 @@ export const offersSectionAPI = {
       }, 'admin'),
     searchPokeWallet: (game: string, query: string) =>
       fetchAPI<{ candidates: PokeWalletCandidate[] }>(`/tcg/pokewallet/search?${new URLSearchParams({ game, q: query })}`, undefined, 'admin'),
-    setPokeWalletId: (productId: string, variantId: string, externalId: string | null) =>
+    setPokeWalletId: (productId: string, variantId: string, externalId: string | null, searchContext?: { searchQuery: string; searchGame: string }) =>
       fetchAPI<{ provider: 'POKEWALLET'; externalId: string | null }>(`/tcg/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/pokewallet`, {
         method: 'PUT',
-        body: JSON.stringify({ externalId }),
+        body: JSON.stringify({ externalId, ...searchContext }),
       }, 'admin'),
     searchPriceCharting: (query: string) =>
       fetchAPI<{ candidates: PriceChartingCandidate[] }>(`/tcg/pricecharting/search?${new URLSearchParams({ q: query })}`, undefined, 'admin'),
@@ -634,6 +639,7 @@ export const offersSectionAPI = {
     cost: number;
     actual: number;
     marketUSDCents: number | null;
+    marketPrice: number | null;
     market: number | null;
     marketCurrency: string | null;
     marketUpdatedAt: string | null;
@@ -678,16 +684,26 @@ export const offersSectionAPI = {
       fetchAPI<{ history: PriceHistoryPoint[] }>(`/prices/${encodeURIComponent(variantId)}/history?${new URLSearchParams({ days: String(days) })}`, undefined, 'admin'),
     reprintLabels: (variantIds: string[]) =>
       fetchAPI<{ printed: number }>('/prices/labels/reprint', { method: 'POST', body: JSON.stringify({ variantIds }) }, 'admin'),
-    sync: () =>
-      fetchAPI<{ synced: number; partial: boolean; failed: number }>('/prices/sync', { method: 'POST' }, 'admin'),
+    sync: (variantId?: string) =>
+      fetchAPI<{ synced: number; partial: boolean; failed: number }>('/prices/sync', { method: 'POST', ...(variantId ? { body: JSON.stringify({ variantId }) } : {}) }, 'admin'),
+  };
+
+  export type MarketProvider = 'PRICECHARTING' | 'POKEWALLET';
+  export interface MarketProviderConfig {
+    provider: MarketProvider;
+    configured: Record<MarketProvider, boolean>;
+  }
+  export const marketProviderAPI = {
+    get: () => fetchAPI<MarketProviderConfig>('/pricecharting/provider', undefined, 'admin'),
+    save: (provider: MarketProvider) => fetchAPI<MarketProviderConfig>('/pricecharting/provider', { method: 'PUT', body: JSON.stringify({ provider }) }, 'admin'),
   };
 
   export const tradeInAPI = {
     getSettings: () => fetchAPI<TradeInSettings>('/settings/trade-in', undefined, 'admin'),
-    getLinkedStock: (priceChartingId: string) =>
-      fetchAPI<{ stock: number }>(`/pos/trade-in/pricecharting/${encodeURIComponent(priceChartingId)}/stock`, undefined, 'admin'),
-    searchCards: (query: string, language: 'ALL' | 'EN' | 'JP') => {
-      const params = new URLSearchParams({ q: query, lang: language });
+    getLinkedStock: (externalId: string, provider: MarketProvider = 'PRICECHARTING') =>
+      fetchAPI<{ stock: number }>(`/pos/trade-in/${provider === 'POKEWALLET' ? 'pokewallet' : 'pricecharting'}/${encodeURIComponent(externalId)}/stock`, undefined, 'admin'),
+    searchCards: (query: string, language: 'ALL' | 'EN' | 'JP', game = 'pokemon') => {
+      const params = new URLSearchParams({ q: query, lang: language, game });
       return fetchAPI<{ candidates: PriceChartingCandidate[] }>(`/pricecharting/search?${params}`, undefined, 'admin');
     },
   };

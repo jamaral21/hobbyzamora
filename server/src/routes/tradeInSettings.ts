@@ -9,8 +9,10 @@ const numberSetting = (key: string, fallback: number): number => {
 
 router.get('/', authenticate, requireRole('ADMIN', 'STAFF'), (_req, res) => {
   const usdClpRate = numberSetting('POS_USD_CLP_RATE', 0);
+  const eurClpRate = numberSetting('POS_EUR_CLP_RATE', 0);
   return res.json({
     usdClpRate: usdClpRate > 0 ? usdClpRate : null,
+    eurClpRate: eurClpRate > 0 ? eurClpRate : null,
     tcgTradeInPercent: numberSetting('POS_TRADE_IN_PERCENT', 70),
     tcgHighStockTradeInPercent: numberSetting('POS_TRADE_IN_HIGH_STOCK_PERCENT', 60),
     highStockThreshold: Math.max(1, Math.floor(numberSetting('POS_TRADE_IN_HIGH_STOCK_THRESHOLD', 3))),

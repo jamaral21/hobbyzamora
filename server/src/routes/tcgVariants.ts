@@ -57,12 +57,19 @@ router.put('/products/:productId/variants/:variantId/pokewallet', authenticate, 
   if (externalId !== null && (typeof externalId !== 'string' || !externalId.trim() || externalId.trim().length > 256)) {
     return res.status(400).json({ error: 'El ID externo de PokéWallet no es válido' });
   }
+  const searchQuery = typeof req.body?.searchQuery === 'string' ? req.body.searchQuery.trim() : '';
+  const searchGame = typeof req.body?.searchGame === 'string' ? req.body.searchGame.trim() : '';
+  if (externalId !== null && (searchQuery.length < 2 || searchQuery.length > 200 || !['pokemon', 'one-piece', 'mtg', 'yugioh', 'lorcana', 'star-wars-unlimited'].includes(searchGame))) {
+    return res.status(400).json({ error: 'Busca nuevamente el producto en PokéWallet antes de vincularlo.' });
+  }
   try {
     const updated = await prisma.productVariant.updateMany({
       where: { id: String(req.params.variantId), productId: String(req.params.productId), qualityCode: { not: null } },
       data: {
         marketProvider: externalId === null ? null : 'POKEWALLET',
         marketExternalId: externalId === null ? null : String(externalId).trim(),
+        marketSearchQuery: externalId === null ? null : searchQuery,
+        marketSearchGame: externalId === null ? null : searchGame,
       },
     });
     if (!updated.count) return res.status(404).json({ error: 'Variante TCG no encontrada' });
@@ -132,7 +139,7 @@ router.put('/products/:productId/variants/:variantId/market-price', authenticate
   try {
     const variant = await prisma.productVariant.findFirst({
       where: { id: String(req.params.variantId), productId: String(req.params.productId), qualityCode: { not: null } },
-      select: { id: true },
+      select: { id: true, marketProvider: true, marketExternalId: true },
     });
     if (!variant) return res.status(404).json({ error: 'Variante TCG no encontrada' });
 
@@ -141,8 +148,10 @@ router.put('/products/:productId/variants/:variantId/market-price', authenticate
       await tx.productVariant.update({
         where: { id: variant.id },
         data: {
-          marketProvider: 'MANUAL',
-          marketExternalId: externalId,
+          marketProvider: variant.marketProvider === 'POKEWALLET' || variant.marketProvider === 'PRICECHARTING'
+            ? variant.marketProvider
+            : 'MANUAL',
+          marketExternalId: externalId ?? variant.marketExternalId,
           marketPrice,
           marketCurrency: currency,
           marketPriceUpdatedAt: updatedAt,
@@ -163,8 +172,10 @@ router.put('/products/:productId/variants/:variantId/market-price', authenticate
 
     return res.json({
       market: {
-        provider: 'MANUAL',
-        externalId,
+        provider: variant.marketProvider === 'POKEWALLET' || variant.marketProvider === 'PRICECHARTING'
+          ? variant.marketProvider
+          : 'MANUAL',
+        externalId: externalId ?? variant.marketExternalId,
         price: marketPrice,
         currency,
         updatedAt,
@@ -257,16 +268,16 @@ router.get('/products/:productId/variants', authenticate, requireRole('ADMIN', '
 router.post('/products/:productId/variants', authenticate, requireRole('ADMIN', 'STAFF'), async (req, res) => {
   try {
     const productId = String(req.params.productId);
-    const product = await prisma.product.findUnique({ where: { id: productId }, select: { id: true, sku: true } });
+    const product = await prisma.product.findUnique({ where: { id: productId }, select: { id: true, sku: true, price: true } });
     if (!product) return res.status(404).json({ error: 'Producto no encontrado' });
 
     const quality = await getActiveQuality(req.body?.qualityCode);
     if (!quality) return res.status(400).json({ error: 'Selecciona una calidad activa configurada' });
 
-    const price = Number(req.body?.price);
+    const price = Number(product.price);
     const stock = Number(req.body?.stock);
     const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
-    if (!Number.isFinite(price) || price <= 0) return res.status(400).json({ error: 'El precio debe ser mayor a cero' });
+    if (!Number.isFinite(price) || price <= 0) return res.status(400).json({ error: 'El producto debe tener un precio válido' });
     if (!Number.isInteger(stock) || stock < 0) return res.status(400).json({ error: 'El stock debe ser un entero igual o mayor que cero' });
     if (!imageUrl.startsWith('/uploads/products/')) return res.status(400).json({ error: 'Sube una foto real del ejemplar' });
 
@@ -305,16 +316,16 @@ router.put('/products/:productId/variants/:variantId', authenticate, requireRole
     const variantId = String(req.params.variantId);
     const current = await prisma.productVariant.findFirst({
       where: { id: variantId, productId, qualityCode: { not: null } },
-      include: { product: { select: { sku: true } } },
+      include: { product: { select: { sku: true, price: true } } },
     });
     if (!current) return res.status(404).json({ error: 'Variante TCG no encontrada' });
 
     const quality = await getActiveQuality(req.body?.qualityCode ?? current.qualityCode);
     if (!quality) return res.status(400).json({ error: 'Selecciona una calidad activa configurada' });
-    const price = Number(req.body?.price);
+    const price = current.price == null ? Number(current.product.price) : Number(current.price);
     const stock = Number(req.body?.stock);
     const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
-    if (!Number.isFinite(price) || price <= 0) return res.status(400).json({ error: 'El precio debe ser mayor a cero' });
+    if (!Number.isFinite(price) || price <= 0) return res.status(400).json({ error: 'La variante debe tener un precio válido' });
     if (!Number.isInteger(stock) || stock < 0) return res.status(400).json({ error: 'El stock debe ser un entero igual o mayor que cero' });
     if (!imageUrl.startsWith('/uploads/products/')) return res.status(400).json({ error: 'Sube una foto real del ejemplar' });
 

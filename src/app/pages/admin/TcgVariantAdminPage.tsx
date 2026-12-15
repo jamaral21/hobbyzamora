@@ -15,7 +15,7 @@ export default function TcgVariantAdminPage() {
   const [product, setProduct] = useState<any>(null);
   const [qualities, setQualities] = useState<TcgQualityConfigItem[]>([]);
   const [variants, setVariants] = useState<TcgVariant[]>([]);
-  const [draft, setDraft] = useState<{ qualityCode: string; price: string; stock: string; imageUrl: string }>({ qualityCode: '', price: '', stock: '0', imageUrl: '' });
+  const [draft, setDraft] = useState<{ qualityCode: string; stock: string; imageUrl: string }>({ qualityCode: '', stock: '0', imageUrl: '' });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [printQuantities, setPrintQuantities] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -36,6 +36,12 @@ export default function TcgVariantAdminPage() {
       setProduct(productData);
       setQualities(qualityData.qualities.filter((quality) => quality.active));
       setVariants(variantData.variants);
+      if (!editingId) {
+        setDraft((current) => ({
+          ...current,
+          imageUrl: current.imageUrl || productData.images?.[0] || '',
+        }));
+      }
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'No se pudo cargar la configuración TCG');
     } finally {
@@ -49,14 +55,17 @@ export default function TcgVariantAdminPage() {
 
   const resetDraft = () => {
     setEditingId(null);
-    setDraft({ qualityCode: '', price: '', stock: '0', imageUrl: '' });
+    setDraft({
+      qualityCode: '',
+      stock: '0',
+      imageUrl: product?.images?.[0] || '',
+    });
   };
 
   const editVariant = (variant: TcgVariant) => {
     setEditingId(variant.id);
     setDraft({
       qualityCode: variant.qualityCode,
-      price: String(variant.price),
       stock: String(variant.stock),
       imageUrl: variant.imageUrl,
     });
@@ -83,14 +92,12 @@ export default function TcgVariantAdminPage() {
       if (editingId) {
         await tcgVariantAPI.update(id, editingId, {
           qualityCode: draft.qualityCode,
-          price: Number(draft.price),
           stock: Number(draft.stock),
           imageUrl: draft.imageUrl,
         });
       } else {
         await tcgVariantAPI.create(id, {
           qualityCode: draft.qualityCode,
-          price: Number(draft.price),
           stock: Number(draft.stock),
           imageUrl: draft.imageUrl,
         });
@@ -153,18 +160,13 @@ export default function TcgVariantAdminPage() {
                 {qualities.map((quality) => <option key={quality.code} value={quality.code}>{quality.name} ({quality.code})</option>)}
               </select>
             </label>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="text-sm text-muted-foreground">Precio
-                <input type="number" min="1" value={draft.price} onChange={(event) => setDraft((current) => ({ ...current, price: event.target.value }))} className="mt-1 w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground" />
-              </label>
-              <label className="text-sm text-muted-foreground">Stock
-                <input type="number" min="0" step="1" value={draft.stock} onChange={(event) => setDraft((current) => ({ ...current, stock: event.target.value }))} className="mt-1 w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground" />
-              </label>
-            </div>
+            <label className="block text-sm text-muted-foreground">Stock
+              <input type="number" min="0" step="1" value={draft.stock} onChange={(event) => setDraft((current) => ({ ...current, stock: event.target.value }))} className="mt-1 w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground" />
+            </label>
 
             <div>
               <p className="mb-2 text-sm text-muted-foreground">Foto real de la variante</p>
-              {draft.imageUrl && <img src={draft.imageUrl} alt="Vista previa" className="mb-3 aspect-square w-full rounded-lg object-cover" />}
+              {draft.imageUrl && <img src={draft.imageUrl} alt="Vista previa de la variante" className="mb-3 aspect-square w-full rounded-lg object-cover" />}
               <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-border px-4 py-5 text-sm text-muted-foreground hover:border-primary/50">
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
                 {draft.imageUrl ? 'Cambiar foto' : 'Subir foto'}
@@ -174,7 +176,7 @@ export default function TcgVariantAdminPage() {
 
             <div className="flex gap-2">
               {editingId && <Button variant="ghost" onClick={resetDraft}>Cancelar</Button>}
-              <Button className="ml-auto" onClick={() => void saveVariant()} disabled={saving || uploading || !draft.qualityCode || !draft.price || !draft.imageUrl}>
+              <Button className="ml-auto" onClick={() => void saveVariant()} disabled={saving || uploading || !draft.qualityCode || !draft.imageUrl}>
                 {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                 Guardar variante
               </Button>
@@ -202,36 +204,36 @@ export default function TcgVariantAdminPage() {
             ) : (
               <div className="divide-y divide-border">
                 {variants.map((variant) => (
-                  <div key={variant.id} className="grid grid-cols-[72px_1fr] items-center gap-4 p-4 sm:grid-cols-[72px_1fr_auto]">
-                    <img src={variant.imageUrl} alt={variant.qualityCode} className="aspect-square w-[72px] rounded-lg object-cover" />
-                    <div className="min-w-0">
-                      <p className="font-medium text-foreground">{variant.options?.[0] || variant.qualityCode}</p>
-                      <p className="text-xs text-muted-foreground">SKU/Barcode: {variant.sku}</p>
-                      <p className="text-sm text-foreground">${variant.price.toLocaleString('es-CL')} · Stock {variant.stock}</p>
-                    </div>
-                    <div className="col-span-2 flex flex-wrap gap-2 sm:col-span-1">
-                      <label className="flex items-center gap-1 text-xs text-muted-foreground">
-                        Cantidad
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          value={printQuantities[variant.id] || 0}
-                          onChange={(event) => setPrintQuantities((current) => ({
-                            ...current,
-                            [variant.id]: Math.max(0, Math.min(100, Number(event.target.value) || 0)),
-                          }))}
-                          className="w-16 rounded border border-border bg-input px-2 py-1 text-center text-foreground"
-                        />
-                      </label>
-                      <TcgBarcodePrintButton value={variant.barcode || variant.sku} title={`${product?.name || 'TCG'} · ${variant.options?.[0] || variant.qualityCode}`} price={variant.price} />
-                      <Button variant="outline" size="sm" onClick={() => editVariant(variant)}>Editar</Button>
-                      <button type="button" aria-label="Eliminar variante" onClick={() => void removeVariant(variant)} className="rounded p-2 text-muted-foreground hover:bg-secondary hover:text-destructive"><Trash2 className="h-4 w-4" /></button>
+                  <div key={variant.id} className="space-y-4 p-4">
+                    <div className="grid gap-4 md:grid-cols-[72px_minmax(0,1fr)_auto] md:items-center">
+                      <img src={variant.imageUrl} alt={variant.qualityCode} className="aspect-square h-[72px] w-[72px] rounded-lg object-cover" />
+                      <div className="min-w-0">
+                        <p className="font-medium text-foreground">{variant.options?.[0] || variant.qualityCode}</p>
+                        <p className="break-all text-xs text-muted-foreground">SKU/Barcode: {variant.sku}</p>
+                        <p className="mt-1 text-sm text-foreground">${variant.price.toLocaleString('es-CL')} · Stock {variant.stock}</p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 md:justify-end">
+                        <label className="flex items-center gap-1 text-xs text-muted-foreground">
+                          Cantidad
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            value={printQuantities[variant.id] || 0}
+                            onChange={(event) => setPrintQuantities((current) => ({
+                              ...current,
+                              [variant.id]: Math.max(0, Math.min(100, Number(event.target.value) || 0)),
+                            }))}
+                            className="w-16 rounded border border-border bg-input px-2 py-1 text-center text-foreground"
+                          />
+                        </label>
+                        <TcgBarcodePrintButton value={variant.barcode || variant.sku} title={`${product?.name || 'TCG'} · ${variant.options?.[0] || variant.qualityCode}`} price={variant.price} />
+                        <Button variant="outline" size="sm" onClick={() => editVariant(variant)}>Editar</Button>
+                        <button type="button" aria-label="Eliminar variante" onClick={() => void removeVariant(variant)} className="rounded p-2 text-muted-foreground hover:bg-secondary hover:text-destructive"><Trash2 className="h-4 w-4" /></button>
+                      </div>
                     </div>
                     <TcgMarketPriceLink productId={id!} variantId={variant.id} />
-                    <div className="col-span-full">
-                      <PriceChartingLink productId={id!} variantId={variant.id} productName={product?.name || ''} initialId={variant.priceChartingId} />
-                    </div>
+                    <PriceChartingLink productId={id!} variantId={variant.id} productName={product?.name || ''} initialProvider={variant.marketProvider === 'POKEWALLET' ? 'POKEWALLET' : 'PRICECHARTING'} initialId={variant.marketProvider === 'POKEWALLET' ? variant.marketExternalId : variant.priceChartingId} />
                   </div>
                 ))}
               </div>

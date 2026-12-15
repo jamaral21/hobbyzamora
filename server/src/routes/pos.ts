@@ -516,6 +516,20 @@ router.get('/trade-in/pricecharting/:priceChartingId/stock', authenticate, requi
   }
 });
 
+router.get('/trade-in/pokewallet/:externalId/stock', authenticate, requireRole('ADMIN', 'STAFF'), async (req, res) => {
+  const externalId = String(req.params.externalId || '').trim();
+  if (!externalId || externalId.length > 256) return res.status(400).json({ error: 'ID de PokéWallet inválido.' });
+  try {
+    const variants = await prisma.productVariant.findMany({
+      where: { marketProvider: 'POKEWALLET', marketExternalId: externalId, qualityCode: { not: null } },
+      select: { stock: true },
+    });
+    return res.json({ stock: variants.reduce((sum, variant) => sum + variant.stock, 0) });
+  } catch {
+    return res.status(500).json({ error: 'No se pudo consultar el stock vinculado.' });
+  }
+});
+
 // Create POS sale
 router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: AuthRequest, res) => {
   try {

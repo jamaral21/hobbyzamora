@@ -123,6 +123,8 @@ model ProductVariant {
   priceChartingId String?
   marketProvider String?
   marketExternalId String?
+  marketSearchQuery String?
+  marketSearchGame String?
   marketPrice Decimal?
   marketCurrency String? @default("USD")
   marketPriceUpdatedAt DateTime?

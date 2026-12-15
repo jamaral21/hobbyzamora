@@ -822,6 +822,7 @@ export default function ProductsPage() {
       >
         <ProductEditor
           product={editingProduct as any}
+          tcgVariantsUrl={editingProduct ? `/admin/products/${(editingProduct as any).id}/tcg-variants` : undefined}
           onSave={handleSave}
           onCancel={() => setIsEditorOpen(false)}
           onUploadImage={async (file) => {

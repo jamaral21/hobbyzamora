@@ -19,6 +19,7 @@ export interface ProductEditorProps {
   defaultCategory?: string;
   verificationMode?: boolean;
   submitLabel?: string;
+  tcgVariantsUrl?: string;
 }
 
 // ISO (UTC) -> valor de datetime-local en la hora local de quien edita
@@ -39,6 +40,7 @@ export function ProductEditor({
   defaultCategory,
   verificationMode = false,
   submitLabel = 'Guardar Producto',
+  tcgVariantsUrl,
 }: ProductEditorProps) {
   const buildInitialFormState = (): Partial<Product> => (
     (product
@@ -174,6 +176,23 @@ export function ProductEditor({
           <p className="text-xs text-muted-foreground">
             Revisa SKU, EAN, nombre, categoría, precio, costo y stock. Al guardar, esta preventa pasará a producto normal.
           </p>
+        </div>
+      )}
+
+      {isExistingProduct && tcgVariantsUrl && (
+        <div className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/5 p-4">
+          <div>
+            <p className="text-sm font-semibold text-foreground">Variantes TCG</p>
+            <p className="text-xs text-muted-foreground">Calidades, precios, stock, SKU y foto por variante.</p>
+          </div>
+          <a
+            href={tcgVariantsUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border border-primary/40 px-4 text-sm font-medium text-primary hover:bg-primary/10"
+          >
+            Configurar variantes
+          </a>
         </div>
       )}
 

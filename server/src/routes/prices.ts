@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { prisma } from '../index.js';
 import { authenticate, requireRole, AuthRequest } from '../middleware/auth.js';
 import { searchPriceCharting } from '../lib/priceCharting.js';
+import { searchPokeWallet } from '../lib/pokeWalletProvider.js';
 
 const router = Router();
 
@@ -63,6 +64,7 @@ async function getReviewRows(filter: string) {
       cost,
       actual,
       marketUSDCents: variant.marketCurrency === 'USD' && variant.marketPrice != null ? Math.round(Number(variant.marketPrice) * 100) : null,
+      marketPrice: variant.marketPrice == null ? null : Number(variant.marketPrice),
       market,
       marketCurrency: variant.marketCurrency || null,
       marketUpdatedAt: variant.marketPriceUpdatedAt,
@@ -241,27 +243,34 @@ router.post('/labels/reprint', authenticate, requireRole('ADMIN', 'STAFF'), asyn
   return res.json({ printed: ids.length });
 });
 
-router.post('/sync', authenticate, requireRole('ADMIN', 'STAFF'), async (_req: AuthRequest, res) => {
+router.post('/sync', authenticate, requireRole('ADMIN', 'STAFF'), async (req: AuthRequest, res) => {
+  const variantId = req.body?.variantId;
+  if (variantId !== undefined && (typeof variantId !== 'string' || !variantId.trim())) {
+    return res.status(400).json({ error: 'La variante seleccionada no es válida.' });
+  }
+  try {
   const variants = await prisma.productVariant.findMany({
-    where: { qualityCode: { not: null } },
+    where: { qualityCode: { not: null }, ...(variantId ? { id: variantId } : {}) },
     include: { product: true },
   });
+  if (variantId && variants.length === 0) return res.status(404).json({ error: 'Variante no encontrada.' });
   const token = process.env.PRICECHARTING_API_TOKEN?.trim();
+  const pokeWalletKey = process.env.POKEWALLET_API_KEY?.trim();
+  const pokeWalletBaseUrl = process.env.POKEWALLET_API_BASE_URL || 'https://api.pokewallet.io';
   let snapshots = 0;
   let failed = 0;
-  await prisma.$transaction(async (tx) => {
     for (const variant of variants) {
       let marketPrice = variant.marketPrice == null ? null : Number(variant.marketPrice);
       let marketCurrency = variant.marketCurrency;
 
-      if (token && variant.priceChartingId) {
+      if (token && variant.priceChartingId && variant.marketProvider !== 'POKEWALLET') {
         try {
           const candidates = await searchPriceCharting(variant.priceChartingId, token);
           const match = candidates.find((candidate) => candidate.id === variant.priceChartingId);
           if (match?.loosePriceCents != null) {
             marketPrice = match.loosePriceCents / 100;
             marketCurrency = 'USD';
-            await tx.productVariant.update({
+            await prisma.productVariant.update({
               where: { id: variant.id },
               data: { marketPrice, marketCurrency, marketPriceUpdatedAt: new Date(), marketProvider: 'PRICECHARTING' },
             });
@@ -271,9 +280,33 @@ router.post('/sync', authenticate, requireRole('ADMIN', 'STAFF'), async (_req: A
         } catch {
           failed++;
         }
+      } else if (variant.marketProvider === 'POKEWALLET' && pokeWalletKey && variant.marketExternalId) {
+        try {
+          if (!variant.marketSearchQuery || !variant.marketSearchGame) {
+            if (variantId) return res.status(409).json({ error: 'Vuelve a vincular la variante con PokéWallet para habilitar la sincronización.' });
+            failed++;
+            continue;
+          }
+          const candidates = await searchPokeWallet(variant.marketSearchGame, variant.marketSearchQuery, pokeWalletKey, pokeWalletBaseUrl);
+          const match = candidates.find((candidate) => candidate.id === variant.marketExternalId);
+          if (match?.marketPrice != null && match.currency) {
+            marketPrice = match.marketPrice;
+            marketCurrency = match.currency;
+            await prisma.productVariant.update({
+              where: { id: variant.id },
+              data: { marketPrice, marketCurrency, marketPriceUpdatedAt: new Date(), marketProvider: 'POKEWALLET', marketExternalId: match.id },
+            });
+          } else {
+            failed++;
+          }
+        } catch {
+          failed++;
+        }
+      } else if (variantId) {
+        return res.status(400).json({ error: 'La variante no tiene un proveedor vinculado y configurado para sincronizar.' });
       }
 
-      await tx.priceHistorySnapshot.create({
+      await prisma.priceHistorySnapshot.create({
         data: {
           variantId: variant.id,
           marketPrice,
@@ -284,8 +317,12 @@ router.post('/sync', authenticate, requireRole('ADMIN', 'STAFF'), async (_req: A
       });
       snapshots++;
     }
-  });
+  if (variantId && failed) return res.status(502).json({ error: 'No se pudo obtener el precio del proveedor. El precio existente no cambió.' });
   return res.json({ synced: snapshots, partial: failed > 0, failed });
+  } catch (error) {
+    console.error('Price synchronization failed:', error);
+    return res.status(500).json({ error: 'No se pudo sincronizar los precios.' });
+  }
 });
 
 router.get('/:variantId/history', authenticate, requireRole('ADMIN', 'STAFF'), async (req, res) => {

@@ -21,7 +21,14 @@ const database = vi.hoisted(() => ({
   $transaction: vi.fn(),
 }));
 
+const providers = vi.hoisted(() => ({
+  searchPriceCharting: vi.fn(),
+  searchPokeWallet: vi.fn(),
+}));
+
 vi.mock('../index.js', () => ({ prisma: database }));
+vi.mock('../lib/priceCharting.js', () => ({ searchPriceCharting: providers.searchPriceCharting }));
+vi.mock('../lib/pokeWalletProvider.js', () => ({ searchPokeWallet: providers.searchPokeWallet }));
 vi.mock('../middleware/auth.js', () => ({
   authenticate: (req: any, _res: unknown, next: () => void) => {
     req.user = { id: 'staff-1', email: 'staff@example.invalid', role: 'STAFF' };
@@ -67,7 +74,10 @@ beforeEach(() => {
   database.$transaction.mockImplementation(async (callback: (tx: any) => unknown) => callback(database));
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 async function createApp() {
   vi.resetModules();
@@ -82,6 +92,95 @@ async function createApp() {
 }
 
 describe('HOB-37 price review', () => {
+  it('synchronizes only the selected variant from its linked provider', async () => {
+    vi.stubEnv('POKEWALLET_API_KEY', 'test-key');
+    database.productVariant.findMany.mockResolvedValue([{
+      id: 'variant-1', qualityCode: 'NM', marketProvider: 'POKEWALLET', marketExternalId: 'external-1',
+      marketSearchQuery: 'Charizard', marketSearchGame: 'pokemon',
+      marketPrice: 0.65, marketCurrency: 'EUR', price: 10000,
+      product: { id: 'product-1', name: 'Carta', cost: 4000, price: 10000 },
+    }]);
+    providers.searchPokeWallet.mockResolvedValue([{ id: 'external-1', marketPrice: 0.58, currency: 'EUR' }]);
+    const { server, base } = await createApp();
+    try {
+      const response = await fetch(`${base}/sync`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ variantId: 'variant-1' }),
+      });
+      expect(response.status).toBe(200);
+      expect(database.productVariant.findMany).toHaveBeenCalledWith({
+        where: { qualityCode: { not: null }, id: 'variant-1' }, include: { product: true },
+      });
+      expect(providers.searchPokeWallet).toHaveBeenCalledWith('pokemon', 'Charizard', 'test-key', expect.any(String));
+      expect(database.productVariant.update).toHaveBeenCalledOnce();
+      expect(database.productVariant.update).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 'variant-1' }, data: expect.objectContaining({ marketPrice: 0.58, marketCurrency: 'EUR' }),
+      }));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('reports an individual provider failure without changing the price', async () => {
+    vi.stubEnv('POKEWALLET_API_KEY', 'test-key');
+    database.productVariant.findMany.mockResolvedValue([{
+      id: 'variant-1', qualityCode: 'NM', marketProvider: 'POKEWALLET', marketExternalId: 'external-1',
+      marketSearchQuery: 'Charizard', marketSearchGame: 'pokemon',
+      marketPrice: 0.65, marketCurrency: 'EUR', price: 10000,
+      product: { id: 'product-1', name: 'Carta', cost: 4000, price: 10000 },
+    }]);
+    providers.searchPokeWallet.mockRejectedValue(new Error('Provider unavailable'));
+    const { server, base } = await createApp();
+    try {
+      const response = await fetch(`${base}/sync`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ variantId: 'variant-1' }),
+      });
+      expect(response.status).toBe(502);
+      expect(database.productVariant.update).not.toHaveBeenCalled();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('does not use a different PokéWallet result', async () => {
+    vi.stubEnv('POKEWALLET_API_KEY', 'test-key');
+    database.productVariant.findMany.mockResolvedValue([{
+      id: 'variant-1', qualityCode: 'NM', marketProvider: 'POKEWALLET', marketExternalId: 'external-1',
+      marketSearchQuery: 'Charizard', marketSearchGame: 'pokemon', marketPrice: 0.65, marketCurrency: 'EUR', price: 10000,
+      product: { id: 'product-1', name: 'Carta', cost: 4000, price: 10000 },
+    }]);
+    providers.searchPokeWallet.mockResolvedValue([{ id: 'different-id', marketPrice: 0.58, currency: 'EUR' }]);
+    const { server, base } = await createApp();
+    try {
+      const response = await fetch(`${base}/sync`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ variantId: 'variant-1' }),
+      });
+      expect(response.status).toBe(502);
+      expect(database.productVariant.update).not.toHaveBeenCalled();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('asks to relink variants without saved PokéWallet search context', async () => {
+    vi.stubEnv('POKEWALLET_API_KEY', 'test-key');
+    database.productVariant.findMany.mockResolvedValue([{
+      id: 'variant-1', qualityCode: 'NM', marketProvider: 'POKEWALLET', marketExternalId: 'external-1',
+      marketPrice: 0.65, marketCurrency: 'EUR', price: 10000,
+      product: { id: 'product-1', name: 'Carta', cost: 4000, price: 10000 },
+    }]);
+    const { server, base } = await createApp();
+    try {
+      const response = await fetch(`${base}/sync`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ variantId: 'variant-1' }),
+      });
+      expect(response.status).toBe(409);
+      expect(providers.searchPokeWallet).not.toHaveBeenCalled();
+      expect(database.productVariant.update).not.toHaveBeenCalled();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('calculates review rows and identifies below-cost suggestions', async () => {
     const { server, base } = await createApp();
     try {
