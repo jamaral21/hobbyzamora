@@ -1053,7 +1053,7 @@ router.post('/convention-sale', authenticate, requireRole('ADMIN', 'STAFF'), asy
   }
 });
 
-router.post('/convention-sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: AuthRequest, res) => {
+router.post('/convention-sale-legacy', authenticate, requireRole('ADMIN', 'STAFF'), async (req: AuthRequest, res) => {
   try {
     const {
       items,

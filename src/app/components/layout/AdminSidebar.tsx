@@ -18,6 +18,7 @@ import {
   BadgePercent,
   Terminal,
   Layers,
+  TrendingUp,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useState, useEffect } from 'react';
@@ -34,6 +35,7 @@ const navItems: NavItem[] = [
   { label: 'Ofertas', icon: BadgePercent, path: '/admin/offers' },
   { label: 'Productos', icon: Package, path: '/admin/products' },
   { label: 'Calidades TCG', icon: Layers, path: '/admin/tcg-qualities' },
+  { label: 'Precios', icon: TrendingUp, path: '/admin/prices' },
   { label: 'Pedidos', icon: ShoppingBag, path: '/admin/orders' },
   { label: 'Pagos Getnet', icon: CreditCard, path: '/admin/payments/getnet' },
   { label: 'Terminal Getnet', icon: Terminal, path: '/admin/getnet-terminal' },

@@ -624,6 +624,64 @@ export const offersSectionAPI = {
       }, 'admin'),
   };
 
+  export interface PriceReviewRow {
+    variantId: string;
+    productId: string;
+    name: string;
+    set: string | null;
+    state: string | null;
+    stock: number;
+    cost: number;
+    actual: number;
+    marketUSDCents: number | null;
+    market: number | null;
+    marketCurrency: string | null;
+    marketUpdatedAt: string | null;
+    suggested: number;
+    delta: number;
+    hasPrintedLabel: boolean;
+    labelPrice: number;
+    labelNeedsReprint: boolean;
+    status: 'PENDING' | 'ACCEPTED' | 'KEPT' | 'MANUAL';
+    resolved: boolean;
+    resolvedPrice: number | null;
+    previousPrice: number | null;
+  }
+
+  export interface PriceReviewResponse {
+    rows: PriceReviewRow[];
+    counters: { review: number; up: number; down: number; below_cost: number; labels: number; all: number };
+  }
+
+  export interface PriceHistoryPoint {
+    date: string;
+    market: number | null;
+    salePrice: number;
+    cost: number;
+    currency: string | null;
+  }
+
+  export const pricesAPI = {
+    review: (filter: 'review' | 'up' | 'down' | 'below_cost' | 'labels' | 'all' = 'review') =>
+      fetchAPI<PriceReviewResponse>(`/prices/review?${new URLSearchParams({ filter })}`, undefined, 'admin'),
+    accept: (variantId: string) =>
+      fetchAPI<{ variantId: string; status: string; previousPrice: number; resolvedPrice: number }>(`/prices/${encodeURIComponent(variantId)}/accept`, { method: 'POST' }, 'admin'),
+    keep: (variantId: string) =>
+      fetchAPI<{ variantId: string; status: string; previousPrice: number; resolvedPrice: number }>(`/prices/${encodeURIComponent(variantId)}/keep`, { method: 'POST' }, 'admin'),
+    manual: (variantId: string, price: number) =>
+      fetchAPI<{ variantId: string; status: string; previousPrice: number; resolvedPrice: number }>(`/prices/${encodeURIComponent(variantId)}/manual`, { method: 'POST', body: JSON.stringify({ price }) }, 'admin'),
+    undo: (variantId: string) =>
+      fetchAPI<{ variantId: string; status: string; previousPrice: number | null }>(`/prices/${encodeURIComponent(variantId)}/undo`, { method: 'POST' }, 'admin'),
+    bulk: (ids: string[], action: 'ACCEPT' | 'KEEP') =>
+      fetchAPI<{ applied: number; skipped: number }>('/prices/bulk', { method: 'POST', body: JSON.stringify({ ids, action }) }, 'admin'),
+    history: (variantId: string, days = 90) =>
+      fetchAPI<{ history: PriceHistoryPoint[] }>(`/prices/${encodeURIComponent(variantId)}/history?${new URLSearchParams({ days: String(days) })}`, undefined, 'admin'),
+    reprintLabels: (variantIds: string[]) =>
+      fetchAPI<{ printed: number }>('/prices/labels/reprint', { method: 'POST', body: JSON.stringify({ variantIds }) }, 'admin'),
+    sync: () =>
+      fetchAPI<{ synced: number; partial: boolean; failed: number }>('/prices/sync', { method: 'POST' }, 'admin'),
+  };
+
   export const tradeInAPI = {
     getSettings: () => fetchAPI<TradeInSettings>('/settings/trade-in', undefined, 'admin'),
     getLinkedStock: (priceChartingId: string) =>

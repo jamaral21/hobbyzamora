@@ -154,6 +154,33 @@ model TcgMarketPriceHistory {
   @@map("tcg_market_price_history")
 }
 
+model PriceReviewState {
+  variantId        String   @id
+  status           String   @default("PENDING")
+  previousPrice    Decimal?
+  resolvedPrice    Decimal?
+  resolvedBy       String?
+  resolvedAt       DateTime?
+  labelNeedsReprint Boolean @default(false)
+  labelPrice       Decimal?
+
+  @@index([status])
+  @@map("price_review_states")
+}
+
+model PriceHistorySnapshot {
+  id            String   @id @default(uuid())
+  variantId     String
+  marketPrice   Decimal?
+  marketCurrency String?
+  salePrice     Decimal
+  cost          Decimal
+  capturedAt    DateTime @default(now())
+
+  @@index([variantId, capturedAt])
+  @@map("price_history_snapshots")
+}
+
 // ==================== INVENTORY (FIFO) ====================
 
 model InventoryBatch {

@@ -39,6 +39,7 @@ import tcgQualityConfigRoutes from './routes/tcgQualityConfig.js';
 import tcgVariantRoutes from './routes/tcgVariants.js';
 import priceChartingRoutes from './routes/priceCharting.js';
 import tradeInSettingsRoutes from './routes/tradeInSettings.js';
+import pricesRoutes from './routes/prices.js';
 
 // Initialize Prisma
 export const prisma = new PrismaClient();
@@ -102,6 +103,7 @@ app.use('/api/admin/tcg-qualities', tcgQualityConfigRoutes);
 app.use('/api/tcg', tcgVariantRoutes);
 app.use('/api/pricecharting', priceChartingRoutes);
 app.use('/api/settings/trade-in', tradeInSettingsRoutes);
+app.use('/api/prices', pricesRoutes);
 
 // Error handling middleware
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {

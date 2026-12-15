@@ -38,6 +38,7 @@ import GetnetPaymentsPage from './pages/admin/GetnetPaymentsPage';
 import GetnetTerminalPage from './pages/admin/GetnetTerminalPage';
 import TcgQualityConfigPage from './pages/admin/TcgQualityConfigPage';
 import TcgVariantAdminPage from './pages/admin/TcgVariantAdminPage';
+import PricesPage from './pages/admin/PricesPage';
 
 import InstagramHealthPage from './pages/admin/InstagramHealthPage';
 
@@ -210,6 +211,10 @@ const routes: RouteObject[] = [
   {
     path: '/admin/products/:id/tcg-variants',
     Component: TcgVariantAdminPage,
+  },
+  {
+    path: '/admin/prices',
+    Component: PricesPage,
   },
   {
     path: '/admin/orders',
