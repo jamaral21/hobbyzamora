@@ -1022,9 +1022,32 @@ router.post('/convention-sale', authenticate, requireRole('ADMIN', 'STAFF'), asy
     }
 
     const order = await prisma.$transaction(async (tx) => {
+      const orderNumber = generatePOSOrderNumber();
+      const catalogProductIds = new Map<number, string>();
+      for (const [index, tradeIn] of tradeIns.entries()) {
+        if (tradeIn.destination !== 'inventory') continue;
+        const acquisitionCost = Number(tradeIn.value);
+        const catalogProduct = await tx.product.create({
+          data: {
+            sku: `${orderNumber}-TI-${index + 1}`,
+            name: String(tradeIn.name).trim(),
+            description: `Recibido para venta en el intercambio ${orderNumber}. Precio de venta por revisar. Tipo: ${String(tradeIn.kind).trim()}.`,
+            category: 'Intercambio',
+            price: Number(tradeIn.resalePrice ?? acquisitionCost),
+            cost: acquisitionCost,
+            stock: 1,
+            initialStock: 1,
+            images: JSON.stringify(tradeIn.photoUrl ? [tradeIn.photoUrl] : []),
+            status: 'DRAFT',
+          },
+          select: { id: true },
+        });
+        catalogProductIds.set(index, catalogProduct.id);
+      }
+
       const created = await tx.order.create({
         data: {
-          orderNumber: generatePOSOrderNumber(),
+          orderNumber,
           userId: customerId || null,
           customerName,
           customerEmail,
@@ -1048,11 +1071,12 @@ router.post('/convention-sale', authenticate, requireRole('ADMIN', 'STAFF'), asy
             })),
           },
           tradeIns: {
-            create: tradeIns.map((item) => ({
+            create: tradeIns.map((item, index) => ({
               kind: String(item.kind).trim(),
               name: String(item.name).trim(),
               value: Number(item.value),
               destination: String(item.destination),
+              ...(catalogProductIds.has(index) ? { catalogProductId: catalogProductIds.get(index) } : {}),
               resalePrice: item.resalePrice == null ? null : Number(item.resalePrice),
               photoUrl: typeof item.photoUrl === 'string' ? item.photoUrl : null,
             })),

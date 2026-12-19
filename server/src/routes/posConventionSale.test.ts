@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const database = vi.hoisted(() => ({
   user: { findUnique: vi.fn() },
-  product: { findUnique: vi.fn(), updateMany: vi.fn() },
+  product: { findUnique: vi.fn(), updateMany: vi.fn(), create: vi.fn() },
   productVariant: { updateMany: vi.fn() },
   $transaction: vi.fn(),
 }));
@@ -46,6 +46,7 @@ describe('convention POS sales', () => {
     vi.clearAllMocks();
     database.product.findUnique.mockResolvedValue(product);
     database.product.updateMany.mockResolvedValue({ count: 1 });
+    database.product.create.mockImplementation(async ({ data }: any) => ({ id: 'received-product-1', ...data }));
     database.productVariant.updateMany.mockResolvedValue({ count: 1 });
     const tx = {
       order: {
@@ -89,11 +90,37 @@ describe('convention POS sales', () => {
       expect(order.items[0]).toMatchObject({ price: 9000, listPrice: 10000, finalPrice: 9000, reason: 'Volumen' });
       expect(order.payments).toHaveLength(2);
       expect(order.tradeIns).toMatchObject([{ kind: 'Reloj', value: 4000, destination: 'personal' }]);
+      expect(order.tradeIns[0]).not.toHaveProperty('catalogProductId');
       expect(database.$transaction).toHaveBeenCalledOnce();
+      expect(database.product.create).not.toHaveBeenCalled();
       expect(database.product.updateMany).toHaveBeenCalledWith({
         where: { id: product.id, stock: { gte: 1 } },
         data: { stock: { decrement: 1 } },
       });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('creates a draft catalog product for an item received into inventory', async () => {
+    const { server, url } = await createApp();
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: [{ productId: product.id, quantity: 1, finalPrice: 10000 }],
+          payments: [{ method: 'CASH', amount: 6000 }],
+          tradeIns: [{ kind: 'Carta TCG · NM', name: 'Damage Pump · NM', value: 4000, destination: 'inventory' }],
+        }),
+      });
+
+      expect(response.status).toBe(201);
+      const order = await response.json();
+      expect(order.tradeIns).toMatchObject([{ name: 'Damage Pump · NM', destination: 'inventory', catalogProductId: 'received-product-1' }]);
+      expect(database.product.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ name: 'Damage Pump · NM', price: 4000, cost: 4000, stock: 1, status: 'DRAFT' }),
+      }));
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

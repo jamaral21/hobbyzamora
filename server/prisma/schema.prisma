@@ -91,6 +91,7 @@ model Product {
   wishlists        Wishlist[]
   presaleReservations PresaleReservation[]
   reviews          Review[]
+  receivedTradeIn  TradeIn? @relation("TradeInCreatedProduct")
 
   @@map("products")
 }
@@ -287,6 +288,8 @@ model TradeIn {
   id          String   @id @default(uuid())
   orderId     String
   order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  catalogProductId String? @unique
+  catalogProduct Product? @relation("TradeInCreatedProduct", fields: [catalogProductId], references: [id], onDelete: SetNull)
   kind        String
   name        String
   value       Decimal

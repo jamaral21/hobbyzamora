@@ -1,0 +1,2 @@
+ALTER TABLE "trade_ins" ADD COLUMN "catalogProductId" TEXT REFERENCES "products"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+CREATE UNIQUE INDEX "trade_ins_catalogProductId_key" ON "trade_ins"("catalogProductId");

@@ -220,7 +220,6 @@ export default function ProductDetailPage() {
     ? product.images.filter((image: unknown): image is string => typeof image === 'string' && image.trim().length > 0)
     : [];
   const selectedProductImage = productImages[selectedImage] || '';
-  const isLowStock = !product.isPresale && product.stock < 10;
   const isPresaleClosed = Boolean(
     product?.isPresale && (
       ((product.presaleAvailQty ?? 1) <= 0) ||
@@ -232,6 +231,9 @@ export default function ProductDetailPage() {
   const presaleVariants: any[] = (product.variants ?? []).filter((v: any) => v.condition && v.paymentType);
   const hasPresaleVariants = Boolean(product.isPresale) && presaleVariants.length > 0;
   const genericVariants: any[] = (product.variants ?? []).filter((v: any) => !v.condition);
+  const tcgVariants: any[] = genericVariants.filter((variant: any) => Boolean(variant.qualityCode));
+  const nonTcgVariants: any[] = genericVariants.filter((variant: any) => !variant.qualityCode);
+  const defaultTcgVariant = tcgVariants.length === 1 ? tcgVariants[0] : null;
   const notifiedVariantReservations = myProductReservations.filter((r) => r.status === 'NOTIFIED' && r.variantKey);
   const lockedVariantReservations = myProductReservations.filter(
     (r) => r.variantKey && ['PENDING', 'NOTIFIED', 'PAID'].includes(r.status),
@@ -253,21 +255,34 @@ export default function ProductDetailPage() {
     const clamped = Math.max(0, Math.min(next, variantUnitsCap - variantQty[other]));
     setVariantQty({ ...variantQty, [condition]: clamped });
   };
+  const effectiveVariantId = selectedVariant?.id ?? defaultTcgVariant?.id;
+  const selectedVariantData = effectiveVariantId
+    ? product.variants?.find((variant: any) => variant.id === effectiveVariantId)
+    : null;
+  const selectedVariantOption = selectedVariant?.option ?? selectedVariantData?.options?.[0] ?? selectedVariantData?.qualityCode;
   const maxPresaleQuantity = product.isPresale
     ? Math.max(1, product.presaleMaxQty || Number.MAX_SAFE_INTEGER)
-    : product.stock;
+    : tcgVariants.length > 0 ? Number(selectedVariantData?.stock ?? 0) : product.stock;
   const discountPercent = getProductDiscountPercent(product);
-  const originalPrice = getProductBasePrice(product, selectedVariant?.id);
-  const displayedPrice = getDiscountedPrice(originalPrice, discountPercent);
-  const selectedVariantData = selectedVariant
-    ? product.variants?.find((variant: any) => variant.id === selectedVariant.id)
+  const lowestTcgPrice = tcgVariants.length > 0
+    ? Math.min(...tcgVariants.map((variant: any) => Number(variant.price ?? product.price)))
     : null;
+  const originalPrice = tcgVariants.length > 0 && !selectedVariantData
+    ? Number(lowestTcgPrice ?? product.price)
+    : getProductBasePrice(product, effectiveVariantId);
+  const displayedPrice = getDiscountedPrice(originalPrice, discountPercent);
+  const isLowStock = !product.isPresale && (tcgVariants.length > 0
+    ? Boolean(selectedVariantData && Number(selectedVariantData.stock) < 10)
+    : product.stock < 10);
   const addCurrentProductToCart = () => addItem(
     product,
     quantity,
-    selectedVariant?.id,
-    selectedVariantData ? `${selectedVariantData.name}: ${selectedVariant?.option}` : undefined,
+    effectiveVariantId,
+    selectedVariantData ? `${selectedVariantData.name}: ${selectedVariantOption}` : undefined,
   );
+  const canAddCurrentProduct = tcgVariants.length > 0
+    ? Boolean(selectedVariantData && Number(selectedVariantData.stock) > 0)
+    : product.stock > 0;
 
   return (
     <StoreLayout>
@@ -368,6 +383,9 @@ export default function ProductDetailPage() {
             )}
 
             <div className="mb-6">
+              {tcgVariants.length > 1 && !selectedVariantData && (
+                <p className="mb-1 text-xs font-medium uppercase text-muted-foreground">Desde</p>
+              )}
               {discountPercent > 0 && (
                 <div className="flex items-center gap-3 mb-1">
                   <span className="text-lg text-muted-foreground line-through font-[family-name:var(--font-mono)]">
@@ -376,7 +394,7 @@ export default function ProductDetailPage() {
                   <Badge variant="danger">-{discountPercent}%</Badge>
                 </div>
               )}
-              <span className={`text-4xl font-bold font-[family-name:var(--font-mono)] ${discountPercent > 0 ? 'text-red-500' : 'text-primary'}`}>
+                <span className={`text-4xl font-bold font-[family-name:var(--font-mono)] ${discountPercent > 0 ? 'text-red-500' : 'text-primary'}`}>
                 ${displayedPrice.toLocaleString('es-CL')}
               </span>
             </div>
@@ -386,7 +404,7 @@ export default function ProductDetailPage() {
               <div className="flex items-center gap-2 p-3 bg-destructive/10 border border-destructive/20 rounded-lg mb-6">
                 <AlertCircle className="w-5 h-5 text-destructive" />
                 <span className="text-sm text-destructive">
-                  Quedan solo {product.stock} en stock
+                  Quedan solo {tcgVariants.length > 0 ? selectedVariantData?.stock ?? 0 : product.stock} en stock
                 </span>
               </div>
             )}
@@ -499,17 +517,52 @@ export default function ProductDetailPage() {
               </div>
             )}
 
-            {genericVariants.length > 0 && (
+            {tcgVariants.length > 0 && (
+              <div className="mb-6" role="group" aria-label="Calidad TCG">
+                <p className="mb-2 text-sm text-muted-foreground">Selecciona calidad</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {tcgVariants.map((variant: any) => {
+                    const selected = effectiveVariantId === variant.id;
+                    const option = variant.options?.[0] ?? variant.qualityCode;
+                    return (
+                      <button
+                        key={variant.id}
+                        type="button"
+                        aria-pressed={selected}
+                        disabled={Number(variant.stock) <= 0}
+                        onClick={() => {
+                          setSelectedVariant({ id: variant.id, option });
+                          setQuantity((current) => Math.min(current, Math.max(1, Number(variant.stock))));
+                        }}
+                        className={`flex min-h-16 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${selected ? 'border-primary bg-primary/10' : 'border-border hover:border-primary/50'}`}
+                      >
+                        <span className="min-w-0">
+                          <span className="block font-medium text-foreground">{option}</span>
+                          <span className="block text-xs text-muted-foreground">Stock {variant.stock}</span>
+                        </span>
+                        <span className="shrink-0 font-mono text-primary">${Number(variant.price ?? product.price).toLocaleString('es-CL')}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {nonTcgVariants.length > 0 && (
               <div className="mb-6">
                 <VariantSelector
-                  variants={genericVariants}
+                  variants={nonTcgVariants}
                   onSelect={(variantId, option) => setSelectedVariant({ id: variantId, option })}
                 />
               </div>
             )}
 
+            {tcgVariants.length > 1 && !selectedVariantData && (
+              <p role="status" className="mb-4 text-sm text-muted-foreground">Elige una calidad para ver su precio y agregarla al carrito.</p>
+            )}
+
             {/* Quantity */}
-            {!hasPresaleVariants && (!product.isPresale || product.presaleMaxQty) && (
+            {!hasPresaleVariants && (!product.isPresale || product.presaleMaxQty) && (!tcgVariants.length || selectedVariantData) && (
               <div className="mb-6">
                 <label className="text-sm text-muted-foreground mb-2 block">
                   Cantidad
@@ -617,11 +670,11 @@ export default function ProductDetailPage() {
                 )
               ) : (
                 <>
-                  <Button fullWidth size="lg" onClick={addCurrentProductToCart} disabled={product.stock === 0}>
+                  <Button fullWidth size="lg" onClick={addCurrentProductToCart} disabled={!canAddCurrentProduct}>
                     <ShoppingCart className="w-5 h-5" />
                     Agregar al Carrito
                   </Button>
-                  <Button variant="outline" size="lg" onClick={() => { addCurrentProductToCart(); window.location.href = '/store/checkout'; }} disabled={product.stock === 0}>
+                  <Button variant="outline" size="lg" onClick={() => { addCurrentProductToCart(); window.location.href = '/store/checkout'; }} disabled={!canAddCurrentProduct}>
                     Comprar Ahora
                   </Button>
                 </>
@@ -650,7 +703,11 @@ export default function ProductDetailPage() {
                   <div className="flex justify-between">
                     <dt className="text-muted-foreground">Disponibilidad</dt>
                     <dd className="text-foreground">
-                      {product.stock > 0 ? `${product.stock} en stock` : 'Agotado'}
+                      {tcgVariants.length > 0
+                        ? selectedVariantData
+                          ? Number(selectedVariantData.stock) > 0 ? `${selectedVariantData.stock} en stock` : 'Agotado'
+                          : 'Selecciona calidad'
+                        : product.stock > 0 ? `${product.stock} en stock` : 'Agotado'}
                     </dd>
                   </div>
                 )}
