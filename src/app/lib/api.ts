@@ -48,6 +48,8 @@ export interface ProductVariant {
   id: string;
   name: string;
   options: string[];
+  qualityCode?: string | null;
+  imageUrl?: string | null;
   stock: number;
   price?: number | null;
   floorPrice?: number;
@@ -589,12 +591,12 @@ export const offersSectionAPI = {
   export const tcgVariantAPI = {
     listAdmin: (productId: string) =>
       fetchAPI<{ variants: TcgVariant[] }>(`/tcg/products/${encodeURIComponent(productId)}/variants`, undefined, 'admin'),
-    create: (productId: string, data: { qualityCode: string; stock: number; imageUrl: string }) =>
+    create: (productId: string, data: { qualityCode: string; stock: number; imageUrl: string; price?: number }) =>
       fetchAPI<{ variant: TcgVariant }>(`/tcg/products/${encodeURIComponent(productId)}/variants`, {
         method: 'POST',
         body: JSON.stringify(data),
       }, 'admin'),
-    update: (productId: string, variantId: string, data: { qualityCode: string; stock: number; imageUrl: string }) =>
+    update: (productId: string, variantId: string, data: { qualityCode: string; stock: number; imageUrl: string; price?: number }) =>
       fetchAPI<{ variant: TcgVariant }>(`/tcg/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}`, {
         method: 'PUT',
         body: JSON.stringify(data),
@@ -605,11 +607,11 @@ export const offersSectionAPI = {
       }, 'admin'),
     getMarketPrice: (productId: string, variantId: string) =>
       fetchAPI<{
-        market: { provider: string | null; externalId: string | null; priceChartingId?: string | null; price: number | null; currency: string; updatedAt: string | null };
+        market: { provider: string | null; externalId: string | null; priceChartingId?: string | null; price: number | null; priceClp: number | null; currency: string; updatedAt: string | null };
         history: Array<{ id: string; provider: string; externalId: string | null; marketPrice: number; currency: string; sourceStatus: string; capturedAt: string }>;
       }>(`/tcg/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/market-price`, undefined, 'admin'),
     setManualMarketPrice: (productId: string, variantId: string, data: { marketPrice: number; currency: 'USD' | 'EUR' | 'CLP'; externalId?: string | null }) =>
-      fetchAPI<{ market: { provider: 'MANUAL'; externalId: string | null; price: number; currency: string; updatedAt: string } }>(`/tcg/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/market-price`, {
+      fetchAPI<{ market: { provider: 'MANUAL' | 'PRICECHARTING' | 'POKEWALLET'; externalId: string | null; price: number; priceClp: number | null; currency: string; updatedAt: string } }>(`/tcg/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/market-price`, {
         method: 'PUT',
         body: JSON.stringify(data),
       }, 'admin'),
@@ -685,7 +687,7 @@ export const offersSectionAPI = {
     reprintLabels: (variantIds: string[]) =>
       fetchAPI<{ printed: number }>('/prices/labels/reprint', { method: 'POST', body: JSON.stringify({ variantIds }) }, 'admin'),
     sync: (variantId?: string) =>
-      fetchAPI<{ synced: number; partial: boolean; failed: number }>('/prices/sync', { method: 'POST', ...(variantId ? { body: JSON.stringify({ variantId }) } : {}) }, 'admin'),
+      fetchAPI<{ synced: number; partial: boolean; failed: number; marketPrice?: number | null; marketPriceClp?: number | null; marketCurrency?: string | null; marketUpdatedAt?: string | null }>('/prices/sync', { method: 'POST', ...(variantId ? { body: JSON.stringify({ variantId }) } : {}) }, 'admin'),
   };
 
   export type MarketProvider = 'PRICECHARTING' | 'POKEWALLET';
@@ -696,6 +698,10 @@ export const offersSectionAPI = {
   export const marketProviderAPI = {
     get: () => fetchAPI<MarketProviderConfig>('/pricecharting/provider', undefined, 'admin'),
     save: (provider: MarketProvider) => fetchAPI<MarketProviderConfig>('/pricecharting/provider', { method: 'PUT', body: JSON.stringify({ provider }) }, 'admin'),
+  };
+
+  export const exchangeRateAPI = {
+    get: () => fetchAPI<{ rates: { USD: number; EUR: number; CLP: number } }>('/tcg/exchange-rates', undefined, 'admin'),
   };
 
   export const tradeInAPI = {
@@ -1048,6 +1054,16 @@ export const inventoryAPI = {
 };
 
 // POS API
+interface POSSaleItem {
+  productId: string;
+  variantId?: string;
+  quantity: number;
+  price?: number;
+  finalPrice?: number;
+  reason?: string | null;
+  variantName?: string;
+}
+
 export const posAPI = {
   getProducts: (search?: string, category?: string) => {
     const searchParams = new URLSearchParams();
@@ -1060,23 +1076,25 @@ export const posAPI = {
 
   scanProduct: (code: string) => fetchAPI<Product[]>(`/pos/scan/${code}`, undefined, 'admin'),
 
+  quoteSale: (data: { items: POSSaleItem[]; customerId?: string }) =>
+    fetchAPI<{ total: number }>('/pos/sale', {
+      method: 'POST',
+      body: JSON.stringify({ ...data, preview: true }),
+    }, 'admin'),
+
   createSale: (data: {
-    items: Array<{
-      productId: string;
-      variantId?: string;
-      quantity: number;
-      price?: number;
-      finalPrice?: number;
-      reason?: string | null;
-      variantName?: string;
-    }>;
+    items: POSSaleItem[];
     customerName?: string;
     customerEmail?: string;
     customerPhone?: string;
     customerId?: string;
     paymentMethod: 'CASH' | 'CARD' | 'TRANSFER';
     amountPaid?: number;
+    checkoutTotal?: number;
+    expectedTotal?: number;
     notes?: string;
+    saleType?: number;
+    printOnPos?: boolean;
   }) =>
     fetchAPI<Order & { change: number; paymentId?: string; getnetOperationId?: string }>('/pos/sale', {
       method: 'POST',

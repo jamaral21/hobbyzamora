@@ -14,13 +14,15 @@ interface Product {
   ean?: string | number | null;
   images: string[];
   stock: number;
+  cost?: number;
+  floorPrice?: number;
   isPresale?: boolean;
   variants?: Array<{ id: string; qualityCode?: string | null; stock: number }>;
 }
 
 export interface POSProductGridProps {
   products: Product[];
-  onSelect: (product: Product) => void;
+  onSelect: (product: Product, matchedVariantId?: string) => void;
 }
 
 function POSProductImage({ src, alt }: { src: string; alt: string }) {

@@ -12,9 +12,10 @@ import { TradeInList } from '../../components/pos/TradeInList';
 import { TradeInAppraisal } from '../../components/pos/TradeInAppraisal';
 import { Modal } from '../../components/design-system/Modal';
 import { usePOSProducts, useCustomers, useMutation } from '../../hooks/useData';
-import { customersAPI, posAPI, Customer } from '../../lib/api';
+import { ApiError, customersAPI, posAPI, Customer } from '../../lib/api';
 import { getDiscountedPrice, getProductDiscountPercent } from '../../lib/productPricing';
 import { usePOSCartStore } from '../../lib/store';
+import { pricesAPI } from '../../lib/api';
 
 interface Product {
   id: string;
@@ -66,6 +67,9 @@ export default function POSPage() {
   const [customerError, setCustomerError] = useState<string | null>(null);
   const [saleResult, setSaleResult] = useState<{ orderNumber: string; change: number; method?: PaymentMethod; convention?: boolean } | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [quotedTotal, setQuotedTotal] = useState<number | null>(null);
+  const [quoting, setQuoting] = useState(false);
+  const quoteVersion = useRef(0);
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [paymentFlowState, setPaymentFlowState] = useState<'idle' | 'sending' | 'pending' | 'completed'>('idle');
@@ -134,13 +138,13 @@ export default function POSPage() {
       ? `Calidad: ${variant.options?.[0] || variant.qualityCode}`
       : product.variants?.some((item) => item.qualityCode) ? 'Base · Sin calidad' : undefined;
     const variantStock = variant?.stock ?? product.stock;
-    if (variantStock <= 0) {
+    if (!product.isPresale && variantStock <= 0) {
       setScanMessage('Esta variante no tiene stock disponible.');
       return;
     }
     const existingItem = cartItems.find((item) => item.id === itemId);
     if (existingItem) {
-      if (existingItem.quantity >= variantStock) {
+      if (!product.isPresale && existingItem.quantity >= variantStock) {
         setScanMessage(`Stock máximo disponible: ${variantStock}`);
         return;
       }
@@ -152,7 +156,7 @@ export default function POSPage() {
         variantId: variant?.id ?? null,
         sku: variant?.sku || product.sku,
         variantLabel,
-        stock: variantStock,
+        stock: product.isPresale ? undefined : variantStock,
         name: product.name,
         price,
         originalPrice,
@@ -218,7 +222,7 @@ export default function POSPage() {
 
   const handleUpdateQuantity = (id: string, quantity: number) => {
     const item = cartItems.find((cartItem) => cartItem.id === id);
-    const safeQuantity = item ? Math.min(quantity, item.stock) : quantity;
+    const safeQuantity = item ? Math.min(quantity, item.stock ?? quantity) : quantity;
     posCart.updateQuantity(id, safeQuantity);
   };
 
@@ -242,6 +246,31 @@ export default function POSPage() {
       return;
     }
     setIsPaymentModalOpen(true);
+    void quoteCheckout();
+  };
+
+  const saleItems = () => cartItems.map(item => ({
+    productId: item.productId,
+    variantId: item.variantId || undefined,
+    variantName: item.variantLabel,
+    quantity: item.quantity,
+    price: item.listPrice,
+    ...(item.finalPrice !== undefined ? { finalPrice: item.finalPrice, reason: item.reason ?? null } : {}),
+  }));
+
+  const quoteCheckout = async () => {
+    const version = ++quoteVersion.current;
+    setQuotedTotal(null);
+    setPaymentError(null);
+    setQuoting(true);
+    try {
+      const result = await posAPI.quoteSale({ items: saleItems(), ...(selectedCustomer ? { customerId: selectedCustomer.id } : {}) });
+      if (version === quoteVersion.current) setQuotedTotal(result.total);
+    } catch (error) {
+      if (version === quoteVersion.current) setPaymentError(error instanceof Error ? error.message : 'No se pudo calcular el total de la venta.');
+    } finally {
+      if (version === quoteVersion.current) setQuoting(false);
+    }
   };
 
   const handleSelectCustomer = (customer: Customer) => {
@@ -276,7 +305,7 @@ export default function POSPage() {
     }
   };
 
-  const handlePayment = async (method: PaymentMethod, amountPaid?: number) => {
+  const handlePayment = async (method: PaymentMethod, amountPaid?: number, checkoutTotal?: number) => {
     const methodMap: Record<PaymentMethod, 'CASH' | 'CARD' | 'TRANSFER'> = {
       card: 'CARD', cash: 'CASH', digital: 'TRANSFER',
     };
@@ -285,16 +314,13 @@ export default function POSPage() {
 
     try {
       const result = await createSale.mutate({
-        items: cartItems.map(item => ({
-          productId: item.productId,
-          variantId: item.variantId || undefined,
-          variantName: item.variantLabel,
-          quantity: item.quantity,
-          price: item.listPrice,
-          ...(item.finalPrice !== undefined ? { finalPrice: item.finalPrice, reason: item.reason ?? null } : {}),
-        })),
+        items: saleItems(),
         paymentMethod: methodMap[method],
         amountPaid,
+        ...(quotedTotal !== null ? {
+          expectedTotal: quotedTotal,
+          ...(checkoutTotal !== undefined && checkoutTotal !== quotedTotal ? { checkoutTotal } : {}),
+        } : {}),
         saleType,
         printOnPos,
         ...(selectedCustomer && {
@@ -326,6 +352,7 @@ export default function POSPage() {
       setPaymentFlowState('completed');
     } catch (error: any) {
       setPaymentFlowState('idle');
+      if (error instanceof ApiError && error.status === 409) setQuotedTotal(null);
       setPaymentError(error?.message || 'Error en el pago. Intenta de nuevo.');
     }
   };
@@ -382,6 +409,9 @@ export default function POSPage() {
   }, [isPaymentModalOpen, getnetPending]);
 
   const handleClosePaymentModal = () => {
+    quoteVersion.current += 1;
+    setQuotedTotal(null);
+    setQuoting(false);
     setIsPaymentModalOpen(false);
     setSaleResult(null);
     setPaymentError(null);
@@ -469,6 +499,22 @@ export default function POSPage() {
       <NegotiatePricePanel
         item={negotiationItem}
         presentation="embedded"
+        onRefreshMarketPrice={async () => {
+          if (!negotiationItem.variantId) throw new Error('Esta línea no tiene una variante TCG vinculada.');
+          const result = await pricesAPI.sync(negotiationItem.variantId);
+          posCart.updatePOSItem(negotiationItem.id, {
+            marketPrice: result.marketPrice ?? null,
+            marketPriceClp: result.marketPriceClp ?? null,
+            marketCurrency: result.marketCurrency ?? null,
+            marketUpdatedAt: result.marketUpdatedAt ?? null,
+          });
+          return {
+            marketPrice: result.marketPrice ?? null,
+            marketPriceClp: result.marketPriceClp ?? null,
+            marketCurrency: result.marketCurrency ?? null,
+            marketUpdatedAt: result.marketUpdatedAt ?? null,
+          };
+        }}
         onApply={(price, reason) => {
           posCart.updatePOSItem(negotiationItem.id, { price, finalPrice: price, reason });
         }}
@@ -640,7 +686,7 @@ export default function POSPage() {
               ) : (
                 <POSProductGrid
                   products={products || []}
-                  onSelect={handleAddToCart}
+                  onSelect={(product, matchedVariantId) => handleAddToCart(product as unknown as Product, matchedVariantId)}
                 />
               )}
             </div>
@@ -812,11 +858,16 @@ export default function POSPage() {
                 Imprimir voucher en POS
               </label>
             </div>
-            <PaymentSelector
-              total={total}
-              onSelectPayment={handlePayment}
-              onCancel={handleClosePaymentModal}
-            />
+            {quoting ? (
+              <p role="status" className="text-sm text-muted-foreground">Calculando total de la venta...</p>
+            ) : quotedTotal !== null ? (
+              <>
+                {quotedTotal !== total && <p className="mb-3 text-sm text-muted-foreground">El total considera los precios vigentes y los precios reservados de preventa.</p>}
+                <PaymentSelector total={quotedTotal} onSelectPayment={handlePayment} onCancel={handleClosePaymentModal} />
+              </>
+            ) : (
+              <Button type="button" variant="outline" onClick={() => void quoteCheckout()}>Reintentar cálculo</Button>
+            )}
           </>
         )}
       </Modal>

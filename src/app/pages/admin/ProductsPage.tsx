@@ -211,7 +211,7 @@ export default function ProductsPage() {
     }
   };
 
-  const handleSave = async (data: any) => {
+  const handleSave = async (data: any, options?: { keepOpenForTcg?: boolean }) => {
     try {
       const parsedStock = Number.isFinite(Number(data.stock)) ? Number(data.stock) : 0;
       const parsedInitialStock = Number.isFinite(Number(data.initialStock))
@@ -231,18 +231,23 @@ export default function ProductsPage() {
           initialStock: parsedInitialStock,
         } : {}),
       };
-      if (editingProduct) {
-        await updateProduct.mutate((editingProduct as any).id, apiData);
-      } else {
-        await createProduct.mutate(apiData);
-      }
+      const savedProduct = editingProduct
+        ? await updateProduct.mutate((editingProduct as any).id, apiData)
+        : await createProduct.mutate(apiData);
       await loadProducts();
+      if (options?.keepOpenForTcg && !isPresalesView) {
+        setEditingProduct(savedProduct as any);
+        setIsEditorOpen(true);
+        return savedProduct;
+      }
       setIsEditorOpen(false);
       if (isPresalesView) {
         navigate('/admin/presales');
       }
+      return savedProduct;
     } catch (err) {
       console.error('Save product failed:', err);
+      throw err;
     }
   };
 
@@ -822,7 +827,6 @@ export default function ProductsPage() {
       >
         <ProductEditor
           product={editingProduct as any}
-          tcgVariantsUrl={editingProduct ? `/admin/products/${(editingProduct as any).id}/tcg-variants` : undefined}
           onSave={handleSave}
           onCancel={() => setIsEditorOpen(false)}
           onUploadImage={async (file) => {

@@ -9,17 +9,20 @@ import { useStoreSections } from '../../hooks/useData';
 import { buildSectionGroups } from '../../lib/sections';
 import { formatChileDate } from '../../lib/chileDate';
 import { getDiscountedPrice, getProductDiscountPercent } from '../../lib/productPricing';
+import { TcgVariantsInlineSection } from './TcgVariantsInlineSection';
 
 export interface ProductEditorProps {
   product?: Product;
-  onSave: (product: Partial<Product> & { presaleVariantPrices?: PresaleVariantPrices }) => void;
+  onSave: (
+    product: Partial<Product> & { presaleVariantPrices?: PresaleVariantPrices },
+    options?: { keepOpenForTcg?: boolean },
+  ) => Promise<Product | void> | Product | void;
   onCancel: () => void;
   onUploadImage?: (file: File) => Promise<string>;
   hideCategoryField?: boolean;
   defaultCategory?: string;
   verificationMode?: boolean;
   submitLabel?: string;
-  tcgVariantsUrl?: string;
 }
 
 // ISO (UTC) -> valor de datetime-local en la hora local de quien edita
@@ -40,11 +43,23 @@ export function ProductEditor({
   defaultCategory,
   verificationMode = false,
   submitLabel = 'Guardar Producto',
-  tcgVariantsUrl,
 }: ProductEditorProps) {
+  const normalizeImages = (images: unknown): string[] => {
+    if (Array.isArray(images)) return images.filter((image): image is string => typeof image === 'string');
+    if (typeof images === 'string') {
+      try {
+        const parsed = JSON.parse(images);
+        return Array.isArray(parsed) ? parsed.filter((image): image is string => typeof image === 'string') : images ? [images] : [];
+      } catch {
+        return images ? [images] : [];
+      }
+    }
+    return [];
+  };
+
   const buildInitialFormState = (): Partial<Product> => (
     (product
-      ? { ...product, category: normalizeStoreCategory(product.category || '') }
+      ? { ...product, images: normalizeImages((product as unknown as { images?: unknown }).images), category: normalizeStoreCategory(product.category || '') }
       : {
       sku: '',
       name: '',
@@ -62,6 +77,9 @@ export function ProductEditor({
   );
 
   const [formData, setFormData] = useState<Partial<Product>>(buildInitialFormState());
+  const [tcgVariantsEnabled, setTcgVariantsEnabled] = useState(() =>
+    Boolean(product?.variants?.some((variant) => variant.qualityCode) || product?.category?.toLowerCase().includes('tcg')),
+  );
   const existingVariantPrice = (condition: string, paymentType: string) =>
     product?.variants?.find((v) => v.condition === condition && v.paymentType === paymentType)?.price;
   const hadPresaleVariants = Boolean(product?.variants?.some((v) => v.condition));
@@ -74,9 +92,14 @@ export function ProductEditor({
   });
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [validationError, setValidationError] = useState('');
+  const [saveMessage, setSaveMessage] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
   const [isGeneratingSku, setIsGeneratingSku] = useState(false);
   const imageInputRef = useRef<HTMLInputElement>(null);
-  const isExistingProduct = Boolean(product?.id);
+  const [activeProduct, setActiveProduct] = useState<Product | undefined>(
+    product ? { ...product, images: normalizeImages(product.images) } : undefined,
+  );
+  const isExistingProduct = Boolean(activeProduct?.id);
   const { data: sectionData } = useStoreSections();
 
   const sectionGroups = buildSectionGroups(sectionData || []);
@@ -132,8 +155,10 @@ export function ProductEditor({
     };
   }, [formData.category, isExistingProduct]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
+    setSaveMessage('');
 
     if (verificationMode) {
       const missingFields = [
@@ -165,40 +190,49 @@ export function ProductEditor({
     }
 
     setValidationError('');
-    onSave(presaleVariantPrices ? { ...formData, presaleVariantPrices } : formData);
+    setIsSaving(true);
+    try {
+      const savedProduct = await onSave(
+        presaleVariantPrices ? { ...formData, presaleVariantPrices } : formData,
+        { keepOpenForTcg: tcgVariantsEnabled && !formData.isPresale && !isExistingProduct },
+      ) as Product | undefined;
+      if (savedProduct?.id) {
+        const normalizedSavedProduct = { ...savedProduct, images: normalizeImages(savedProduct.images) };
+        setActiveProduct(normalizedSavedProduct);
+        setFormData((current) => ({
+          ...current,
+          sku: normalizedSavedProduct.sku,
+          name: normalizedSavedProduct.name,
+          category: normalizeStoreCategory(normalizedSavedProduct.category || ''),
+          price: normalizedSavedProduct.price,
+          cost: normalizedSavedProduct.cost,
+          stock: normalizedSavedProduct.stock,
+          initialStock: normalizedSavedProduct.initialStock,
+          status: normalizedSavedProduct.status,
+          images: normalizedSavedProduct.images,
+        }));
+      }
+      setSaveMessage(!isExistingProduct && tcgVariantsEnabled && !formData.isPresale
+        ? 'Producto guardado. Ahora puedes agregar las variantes TCG.'
+        : 'Producto guardado correctamente.');
+    } catch (error) {
+      setValidationError(error instanceof Error ? error.message : 'No se pudo guardar el producto.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
-    <form onSubmit={handleSubmit}>
+    <form onSubmit={handleSubmit} onInvalid={() => {
+      setSaveMessage('');
+      setValidationError('Revisa los campos obligatorios y corrige los valores indicados antes de guardar.');
+    }}>
       {verificationMode && (
         <div className="mb-5 rounded-2xl border border-amber-500/30 bg-gradient-to-r from-amber-500/10 to-orange-500/10 p-4">
           <p className="text-sm font-semibold text-foreground mb-1">Verificación obligatoria antes de convertir</p>
           <p className="text-xs text-muted-foreground">
             Revisa SKU, EAN, nombre, categoría, precio, costo y stock. Al guardar, esta preventa pasará a producto normal.
           </p>
-        </div>
-      )}
-
-      {isExistingProduct && tcgVariantsUrl && (
-        <div className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/5 p-4">
-          <div>
-            <p className="text-sm font-semibold text-foreground">Variantes TCG</p>
-            <p className="text-xs text-muted-foreground">Calidades, precios, stock, SKU y foto por variante.</p>
-          </div>
-          <a
-            href={tcgVariantsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border border-primary/40 px-4 text-sm font-medium text-primary hover:bg-primary/10"
-          >
-            Configurar variantes
-          </a>
-        </div>
-      )}
-
-      {validationError && (
-        <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-600">
-          {validationError}
         </div>
       )}
 
@@ -563,12 +597,65 @@ export function ProductEditor({
         </div>
       </div>
 
-      {/* Actions */}
+      {!formData.isPresale && (
+        <section className="mt-6 space-y-4 border-t border-border pt-5">
+          <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-foreground">
+            <input
+              type="checkbox"
+              checked={tcgVariantsEnabled}
+              onChange={(event) => setTcgVariantsEnabled(event.target.checked)}
+              className="h-4 w-4 rounded border-border text-primary"
+            />
+            Este producto se vende por calidad TCG
+          </label>
+          {tcgVariantsEnabled && (
+            <TcgVariantsInlineSection
+              product={activeProduct}
+              productName={String(formData.name || '')}
+              productPrice={Number(formData.price) || 0}
+              onCreateParent={!isExistingProduct ? async (variantPrice) => {
+                if (isSaving) throw new Error('Espera a que termine el guardado del producto.');
+                const missingFields = [
+                  !String(formData.name || '').trim() && 'nombre',
+                  !String(formData.category || '').trim() && 'categoría',
+                ].filter(Boolean);
+                if (missingFields.length) throw new Error(`Antes de crear la variante, completa: ${missingFields.join(', ')}.`);
+                const parentPrice = Number(formData.price);
+                setIsSaving(true);
+                setValidationError('');
+                setSaveMessage('');
+                try {
+                  const savedProduct = await onSave({
+                    ...formData,
+                    name: String(formData.name).trim(),
+                    category: String(formData.category).trim(),
+                    price: Number.isFinite(parentPrice) && parentPrice > 0 ? parentPrice : variantPrice,
+                  }, { keepOpenForTcg: true }) as Product | undefined;
+                  if (!savedProduct?.id) throw new Error('No se pudo crear el producto padre.');
+                  const normalizedSavedProduct = { ...savedProduct, images: normalizeImages(savedProduct.images) };
+                  setActiveProduct(normalizedSavedProduct);
+                  setFormData((current) => ({ ...current, ...normalizedSavedProduct, category: normalizeStoreCategory(normalizedSavedProduct.category || '') }));
+                  return normalizedSavedProduct;
+                } finally {
+                  setIsSaving(false);
+                }
+              } : undefined}
+            />
+          )}
+        </section>
+      )}
+
+      {validationError && (
+        <div role="alert" className="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-600">
+          {validationError}
+        </div>
+      )}
+      {saveMessage && <p role="status" className="mt-4 text-sm text-foreground">{saveMessage}</p>}
       <div className="flex items-center justify-end gap-3 mt-6">
         <Button type="button" variant="outline" onClick={onCancel}>
           Cancelar
         </Button>
-        <Button type="submit">{submitLabel}</Button>
+        <Button type="submit" disabled={isSaving}>{isSaving ? 'Guardando...' : tcgVariantsEnabled && !isExistingProduct ? 'Guardar producto y continuar con variantes' : submitLabel}</Button>
       </div>
     </form>
   );

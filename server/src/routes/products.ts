@@ -913,10 +913,16 @@ router.post('/', authenticate, requireRole('ADMIN', 'STAFF'), async (req: AuthRe
 
     res.status(201).json({
       ...product,
+      images: parseImages(product.images),
       price: parseFloat(product.price.toString()),
       discountPercent: product.discountPercent,
       cost: parseFloat(product.cost.toString()),
       stock: product.stock,
+      variants: product.variants.map((v: any) => ({
+        ...v,
+        options: parseOptions(v.options),
+        price: v.price ? parseFloat(v.price.toString()) : null,
+      })),
     });
   } catch (error) {
     console.error('Create product error:', error);

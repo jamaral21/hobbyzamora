@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import POSPage from './POSPage';
 import { usePOSCartStore } from '../../lib/store';
-import { tradeInAPI, type TradeInSettings } from '../../lib/api';
+import { ApiError, posAPI, pricesAPI, tradeInAPI, type TradeInSettings } from '../../lib/api';
 
 vi.mock('../../hooks/useData', () => ({
   usePOSProducts: () => ({ data: [], isLoading: false, error: null, refetch: vi.fn() }),
   useCustomers: () => ({ data: [], isLoading: false, refetch: vi.fn() }),
-  useMutation: () => ({ mutate: vi.fn(), isLoading: false }),
+  useMutation: (fn: unknown) => ({ mutate: fn, isLoading: false }),
 }));
 
 const appraisalSettings: TradeInSettings = {
@@ -41,6 +41,7 @@ function renderPOS(path = '/pos/negociar') {
 
 describe('negociación de precios en el POS', () => {
   beforeEach(() => {
+    vi.spyOn(posAPI, 'quoteSale').mockResolvedValue({ total: 10000 });
     vi.spyOn(tradeInAPI, 'getSettings').mockResolvedValue(appraisalSettings);
     usePOSCartStore.getState().clearCart();
     usePOSCartStore.getState().addPOSItem({
@@ -142,6 +143,27 @@ describe('negociación de precios en el POS', () => {
     expect(usePOSCartStore.getState().items[0].price).toBe(12000);
   });
 
+  it('actualiza el mercado de la variante y coloca el precio CLP en el borrador', async () => {
+    usePOSCartStore.getState().updatePOSItem('carta-1', { variantId: 'variant-1' });
+    vi.spyOn(pricesAPI, 'sync').mockResolvedValue({
+      synced: 1,
+      partial: false,
+      failed: 0,
+      marketPrice: 12,
+      marketPriceClp: 12000,
+      marketCurrency: 'USD',
+      marketUpdatedAt: new Date().toISOString(),
+    });
+    renderPOS();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar mercado' }));
+
+    await screen.findByDisplayValue('12000');
+    expect(pricesAPI.sync).toHaveBeenCalledWith('variant-1');
+    expect(usePOSCartStore.getState().items[0].price).toBe(10000);
+    expect(usePOSCartStore.getState().items[0].marketPriceClp).toBe(12000);
+  });
+
   it('restaura el precio de lista y limpia un borrador sin cerrar el panel', () => {
     renderPOS();
 
@@ -210,12 +232,41 @@ describe('negociación de precios en el POS', () => {
     expect(screen.getByText('Cuadrado: se puede confirmar')).toBeTruthy();
   });
 
-  it('mantiene el checkout normal disponible desde el selector', () => {
+  it('mantiene el checkout normal disponible desde el selector', async () => {
     usePOSCartStore.getState().setConventionSale(false);
     renderPOS('/pos');
     fireEvent.click(screen.getByRole('button', { name: 'Cobrar' }));
     expect(screen.getByText('Método de Pago')).toBeTruthy();
+    expect(await screen.findByLabelText('Total a cobrar (CLP)')).toBeTruthy();
     expect(screen.getByTestId('path').textContent).toBe('/pos');
+  });
+
+  it('envía el total ajustado y la cotización del servidor al cobrar', async () => {
+    vi.mocked(posAPI.quoteSale).mockResolvedValue({ total: 12000 });
+    const sale = vi.spyOn(posAPI, 'createSale').mockResolvedValue({ orderNumber: 'POS-1', change: 0 } as Awaited<ReturnType<typeof posAPI.createSale>>);
+    usePOSCartStore.getState().setConventionSale(false);
+    renderPOS('/pos');
+    fireEvent.click(screen.getByRole('button', { name: 'Cobrar' }));
+    const input = await screen.findByLabelText('Total a cobrar (CLP)');
+    expect((input as HTMLInputElement).value).toBe('12000');
+    fireEvent.change(input, { target: { value: '9000' } });
+    fireEvent.click(screen.getByRole('button', { name: /Transferencia \/ Digital/ }));
+    await waitFor(() => expect(sale).toHaveBeenCalledWith(expect.objectContaining({
+      paymentMethod: 'TRANSFER', checkoutTotal: 9000, expectedTotal: 12000,
+    })));
+  });
+
+  it('permite recalcular si el precio cambia antes de cobrar', async () => {
+    vi.spyOn(posAPI, 'createSale').mockRejectedValue(new ApiError(409, 'El total cambió en el servidor.'));
+    usePOSCartStore.getState().setConventionSale(false);
+    renderPOS('/pos');
+    fireEvent.click(screen.getByRole('button', { name: 'Cobrar' }));
+    await screen.findByLabelText('Total a cobrar (CLP)');
+    fireEvent.click(screen.getByRole('button', { name: /Transferencia \/ Digital/ }));
+    expect(await screen.findByText('El total cambió en el servidor.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar cálculo' }));
+    await screen.findByLabelText('Total a cobrar (CLP)');
+    expect(posAPI.quoteSale).toHaveBeenCalledTimes(2);
   });
 
   it('mantiene la negociación al recargar su ruta', () => {

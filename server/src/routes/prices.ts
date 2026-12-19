@@ -3,24 +3,17 @@ import { prisma } from '../index.js';
 import { authenticate, requireRole, AuthRequest } from '../middleware/auth.js';
 import { searchPriceCharting } from '../lib/priceCharting.js';
 import { searchPokeWallet } from '../lib/pokeWalletProvider.js';
+import { convertToClp, roundTo500 } from '../lib/exchangeRates.js';
 
 const router = Router();
 
-function roundTo500(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.round(value / 500) * 500;
-}
-
-function marketToClp(variant: { marketPrice: unknown; marketCurrency: string | null }): number | null {
+async function marketToClp(variant: { marketPrice: unknown; marketCurrency: string | null }): Promise<number | null> {
   const market = variant.marketPrice == null ? null : Number(variant.marketPrice);
   if (market == null || !Number.isFinite(market)) return null;
   const currency = (variant.marketCurrency || 'USD').toUpperCase();
-  if (currency === 'CLP') return Math.round(market);
-  const usd = Number(process.env.POS_USD_CLP_RATE || '0');
-  const eur = Number(process.env.POS_EUR_CLP_RATE || '0');
-  if (currency === 'USD' && usd > 0) return roundTo500(market * usd);
-  if (currency === 'EUR' && eur > 0) return roundTo500(market * eur);
-  return null;
+  if (currency === 'CLP') return roundTo500(market);
+  if (currency !== 'USD' && currency !== 'EUR') return null;
+  return convertToClp(market, currency);
 }
 
 function suggestedPrice(productCost: number, actual: number | null, marketClp: number | null): number {
@@ -40,11 +33,11 @@ async function getReviewRows(filter: string) {
   });
   const stateByVariant = new Map(states.map((state) => [state.variantId, state]));
 
-  const rows = variants.map((variant) => {
+  const rows = await Promise.all(variants.map(async (variant) => {
     const product = variant.product;
     const actual = variant.price == null ? Number(product.price) : Number(variant.price);
     const cost = Number(product.cost);
-    const market = marketToClp({ marketPrice: variant.marketPrice, marketCurrency: variant.marketCurrency });
+    const market = await marketToClp({ marketPrice: variant.marketPrice, marketCurrency: variant.marketCurrency });
     const suggested = suggestedPrice(cost, actual, market);
     const delta = actual > 0 ? ((suggested - actual) / actual) * 100 : 0;
     const state = stateByVariant.get(variant.id);
@@ -78,7 +71,7 @@ async function getReviewRows(filter: string) {
       resolvedPrice: state?.resolvedPrice == null ? null : Number(state.resolvedPrice),
       previousPrice: state?.previousPrice == null ? null : Number(state.previousPrice),
     };
-  });
+  }));
 
   const filtered = rows.filter((row) => {
     if (filter === 'all') return true;
@@ -122,7 +115,7 @@ async function resolveVariant(variantId: string, action: 'ACCEPTED' | 'KEPT' | '
   if (!variant) throw Object.assign(new Error('Variante no encontrada.'), { status: 404 });
 
   const previousPrice = variant.price == null ? Number(variant.product.price) : Number(variant.price);
-  const market = marketToClp({ marketPrice: variant.marketPrice, marketCurrency: variant.marketCurrency });
+  const market = await marketToClp({ marketPrice: variant.marketPrice, marketCurrency: variant.marketCurrency });
   const suggested = suggestedPrice(Number(variant.product.cost), previousPrice, market);
   const finalPrice: number = action === 'MANUAL'
     ? Number(resolvedPrice)
@@ -259,6 +252,7 @@ router.post('/sync', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
   const pokeWalletBaseUrl = process.env.POKEWALLET_API_BASE_URL || 'https://api.pokewallet.io';
   let snapshots = 0;
   let failed = 0;
+  let syncedVariantResult: { marketPrice: number | null; marketPriceClp: number | null; marketCurrency: string | null; marketUpdatedAt: string | null } | null = null;
     for (const variant of variants) {
       let marketPrice = variant.marketPrice == null ? null : Number(variant.marketPrice);
       let marketCurrency = variant.marketCurrency;
@@ -270,10 +264,13 @@ router.post('/sync', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
           if (match?.loosePriceCents != null) {
             marketPrice = match.loosePriceCents / 100;
             marketCurrency = 'USD';
+            const marketUpdatedAt = new Date();
+            const priceClp = await convertToClp(marketPrice, 'USD');
             await prisma.productVariant.update({
               where: { id: variant.id },
-              data: { marketPrice, marketCurrency, marketPriceUpdatedAt: new Date(), marketProvider: 'PRICECHARTING' },
+              data: { marketPrice, marketCurrency, marketPriceUpdatedAt: marketUpdatedAt, marketProvider: 'PRICECHARTING', ...(priceClp != null ? { price: priceClp } : {}) },
             });
+            if (variantId) syncedVariantResult = { marketPrice, marketPriceClp: priceClp, marketCurrency, marketUpdatedAt: marketUpdatedAt.toISOString() };
           } else {
             failed++;
           }
@@ -292,10 +289,13 @@ router.post('/sync', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
           if (match?.marketPrice != null && match.currency) {
             marketPrice = match.marketPrice;
             marketCurrency = match.currency;
+            const marketUpdatedAt = new Date();
+            const priceClp = await convertToClp(marketPrice, marketCurrency as 'USD' | 'EUR' | 'CLP');
             await prisma.productVariant.update({
               where: { id: variant.id },
-              data: { marketPrice, marketCurrency, marketPriceUpdatedAt: new Date(), marketProvider: 'POKEWALLET', marketExternalId: match.id },
+              data: { marketPrice, marketCurrency, marketPriceUpdatedAt: marketUpdatedAt, marketProvider: 'POKEWALLET', marketExternalId: match.id, ...(priceClp != null ? { price: priceClp } : {}) },
             });
+            if (variantId) syncedVariantResult = { marketPrice, marketPriceClp: priceClp, marketCurrency, marketUpdatedAt: marketUpdatedAt.toISOString() };
           } else {
             failed++;
           }
@@ -318,7 +318,7 @@ router.post('/sync', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
       snapshots++;
     }
   if (variantId && failed) return res.status(502).json({ error: 'No se pudo obtener el precio del proveedor. El precio existente no cambió.' });
-  return res.json({ synced: snapshots, partial: failed > 0, failed });
+  return res.json({ synced: snapshots, partial: failed > 0, failed, ...(syncedVariantResult ?? {}) });
   } catch (error) {
     console.error('Price synchronization failed:', error);
     return res.status(500).json({ error: 'No se pudo sincronizar los precios.' });

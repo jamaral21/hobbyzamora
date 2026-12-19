@@ -8,6 +8,7 @@ export function TcgMarketPriceLink({ productId, variantId }: { productId: string
   const [marketPrice, setMarketPrice] = useState('');
   const [currency, setCurrency] = useState<'USD' | 'EUR' | 'CLP'>('USD');
   const [externalId, setExternalId] = useState('');
+  const [priceClp, setPriceClp] = useState<number | null>(null);
   const [history, setHistory] = useState<Array<{ marketPrice: number; currency: string; capturedAt: string }>>([]);
   const [error, setError] = useState('');
 
@@ -20,6 +21,7 @@ export function TcgMarketPriceLink({ productId, variantId }: { productId: string
         setMarketPrice(result.market.price === null ? '' : String(result.market.price));
         setCurrency(result.market.currency === 'CLP' ? 'CLP' : result.market.currency === 'EUR' ? 'EUR' : 'USD');
         setExternalId(result.market.externalId || result.market.priceChartingId || '');
+        setPriceClp(result.market.priceClp);
         setHistory(result.history.map(({ marketPrice, currency, capturedAt }) => ({ marketPrice, currency, capturedAt })));
       })
       .catch((requestError) => {
@@ -34,12 +36,19 @@ export function TcgMarketPriceLink({ productId, variantId }: { productId: string
       setLoading(true);
       tcgVariantAPI.getMarketPrice(productId, variantId)
         .then((result) => {
+          if (cancelled) return;
           setMarketPrice(result.market.price === null ? '' : String(result.market.price));
           setCurrency(result.market.currency === 'CLP' ? 'CLP' : result.market.currency === 'EUR' ? 'EUR' : 'USD');
           setExternalId(result.market.externalId || result.market.priceChartingId || '');
+          setPriceClp(result.market.priceClp);
           setHistory(result.history.map(({ marketPrice, currency, capturedAt }) => ({ marketPrice, currency, capturedAt })));
         })
-        .finally(() => setLoading(false));
+        .catch((requestError) => {
+          if (!cancelled) setError(requestError instanceof Error ? requestError.message : 'No se pudo cargar el precio de mercado');
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
     };
     window.addEventListener('tcg-market-price-updated', handleMarketPriceUpdated);
 
@@ -63,6 +72,7 @@ export function TcgMarketPriceLink({ productId, variantId }: { productId: string
         currency,
         externalId: externalId.trim() || null,
       });
+      setPriceClp(result.market.priceClp);
       setHistory((current) => [{ marketPrice: result.market.price, currency: result.market.currency, capturedAt: result.market.updatedAt }, ...current].slice(0, 50));
       window.dispatchEvent(new CustomEvent('tcg-market-price-updated', { detail: { productId, variantId } }));
     } catch (requestError) {
@@ -94,7 +104,11 @@ export function TcgMarketPriceLink({ productId, variantId }: { productId: string
             </label>
           </div>
           <div className="flex items-center justify-between gap-3">
-            <p className="text-xs text-muted-foreground">Manual por ahora. No modifica el precio de venta.</p>
+            <p className="text-xs text-muted-foreground">
+              {priceClp != null
+                ? `Equivalente CLP: $${priceClp.toLocaleString('es-CL')}`
+                : 'Sin tipo de cambio disponible para convertir a CLP.'}
+            </p>
             <button type="button" disabled={saving} onClick={() => void save()} className="inline-flex items-center gap-1 rounded border border-primary/30 px-3 py-1.5 text-sm text-primary disabled:opacity-50">
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Guardar
             </button>

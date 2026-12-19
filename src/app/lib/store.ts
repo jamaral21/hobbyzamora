@@ -187,9 +187,11 @@ export interface POSCartItem {
   marketPriceClp?: number | null;
   marketCurrency?: string | null;
   marketUpdatedAt?: string | null;
+  discountPercent?: number;
   finalPrice?: number;
   reason?: 'Cliente frecuente' | 'Volumen' | 'Condición' | 'Competencia' | 'Otro' | null;
   quantity: number;
+  stock?: number;
   sku: string;
   image?: string;
   variantLabel?: string;

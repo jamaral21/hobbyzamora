@@ -5,9 +5,18 @@ import { DEFAULT_TCG_QUALITIES, validateTcgQualities } from '../lib/tcgQualityCo
 import { createTcgVariantSku } from '../lib/tcgVariantSku.js';
 import { PriceChartingError, searchPriceCharting } from '../lib/priceCharting.js';
 import { PokeWalletError, searchPokeWallet } from '../lib/pokeWalletProvider.js';
+import { convertToClp, getClpRates, type SupportedCurrency } from '../lib/exchangeRates.js';
 
 const router = Router();
 const SETTINGS_KEY = 'tcg_quality_examples';
+
+router.get('/exchange-rates', authenticate, requireRole('ADMIN', 'STAFF'), async (_req, res) => {
+  try {
+    return res.json({ rates: await getClpRates() });
+  } catch {
+    return res.status(502).json({ error: 'No se pudo obtener el tipo de cambio CLP.' });
+  }
+});
 
 router.get('/pricecharting/search', authenticate, requireRole('ADMIN', 'STAFF'), async (req, res) => {
   const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -102,13 +111,17 @@ router.get('/products/:productId/variants/:variantId/market-price', authenticate
       take: 50,
     });
 
+    const marketPrice = variant.marketPrice ? Number(variant.marketPrice) : null;
+    const marketCurrency = (variant.marketCurrency || 'USD').toUpperCase() as SupportedCurrency;
+    const priceClp = marketPrice == null ? null : await convertToClp(marketPrice, marketCurrency);
     return res.json({
       market: {
         provider: variant.marketProvider,
         externalId: variant.marketExternalId,
         priceChartingId: variant.priceChartingId,
-        price: variant.marketPrice ? Number(variant.marketPrice) : null,
-        currency: variant.marketCurrency || 'USD',
+        price: marketPrice,
+        priceClp,
+        currency: marketCurrency,
         updatedAt: variant.marketPriceUpdatedAt,
       },
       history: history.map((entry) => ({
@@ -144,6 +157,7 @@ router.put('/products/:productId/variants/:variantId/market-price', authenticate
     if (!variant) return res.status(404).json({ error: 'Variante TCG no encontrada' });
 
     const updatedAt = new Date();
+    const priceClp = await convertToClp(marketPrice, currency as SupportedCurrency);
     await prisma.$transaction(async (tx) => {
       await tx.productVariant.update({
         where: { id: variant.id },
@@ -155,6 +169,7 @@ router.put('/products/:productId/variants/:variantId/market-price', authenticate
           marketPrice,
           marketCurrency: currency,
           marketPriceUpdatedAt: updatedAt,
+          ...(priceClp != null ? { price: priceClp } : {}),
         },
       });
       await tx.tcgMarketPriceHistory.create({
@@ -177,6 +192,7 @@ router.put('/products/:productId/variants/:variantId/market-price', authenticate
           : 'MANUAL',
         externalId: externalId ?? variant.marketExternalId,
         price: marketPrice,
+        priceClp,
         currency,
         updatedAt,
       },
@@ -195,7 +211,9 @@ router.put('/products/:productId/variants/:variantId/pricecharting', authenticat
   try {
     const updated = await prisma.productVariant.updateMany({
       where: { id: String(req.params.variantId), productId: String(req.params.productId), qualityCode: { not: null } },
-      data: { priceChartingId },
+      data: priceChartingId === null
+        ? { priceChartingId }
+        : { priceChartingId, marketProvider: 'PRICECHARTING', marketExternalId: null, marketSearchQuery: null, marketSearchGame: null },
     });
     if (!updated.count) return res.status(404).json({ error: 'Variante TCG no encontrada' });
     return res.json({ priceChartingId });
@@ -274,10 +292,10 @@ router.post('/products/:productId/variants', authenticate, requireRole('ADMIN', 
     const quality = await getActiveQuality(req.body?.qualityCode);
     if (!quality) return res.status(400).json({ error: 'Selecciona una calidad activa configurada' });
 
-    const price = Number(product.price);
+    const price = req.body?.price === undefined ? Number(product.price) : Number(req.body.price);
     const stock = Number(req.body?.stock);
     const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
-    if (!Number.isFinite(price) || price <= 0) return res.status(400).json({ error: 'El producto debe tener un precio válido' });
+    if ((req.body?.price !== undefined && typeof req.body.price !== 'number') || !Number.isFinite(price) || price <= 0) return res.status(400).json({ error: 'La variante debe tener un precio válido' });
     if (!Number.isInteger(stock) || stock < 0) return res.status(400).json({ error: 'El stock debe ser un entero igual o mayor que cero' });
     if (!imageUrl.startsWith('/uploads/products/')) return res.status(400).json({ error: 'Sube una foto real del ejemplar' });
 
@@ -322,10 +340,12 @@ router.put('/products/:productId/variants/:variantId', authenticate, requireRole
 
     const quality = await getActiveQuality(req.body?.qualityCode ?? current.qualityCode);
     if (!quality) return res.status(400).json({ error: 'Selecciona una calidad activa configurada' });
-    const price = current.price == null ? Number(current.product.price) : Number(current.price);
+    const price = req.body?.price === undefined
+      ? (current.price == null ? Number(current.product.price) : Number(current.price))
+      : Number(req.body.price);
     const stock = Number(req.body?.stock);
     const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
-    if (!Number.isFinite(price) || price <= 0) return res.status(400).json({ error: 'La variante debe tener un precio válido' });
+    if ((req.body?.price !== undefined && typeof req.body.price !== 'number') || !Number.isFinite(price) || price <= 0) return res.status(400).json({ error: 'La variante debe tener un precio válido' });
     if (!Number.isInteger(stock) || stock < 0) return res.status(400).json({ error: 'El stock debe ser un entero igual o mayor que cero' });
     if (!imageUrl.startsWith('/uploads/products/')) return res.status(400).json({ error: 'Sube una foto real del ejemplar' });
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Minus, Plus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Loader2, Minus, Plus, RefreshCw } from 'lucide-react';
 import { Badge } from '../design-system/Badge';
 import { Button } from '../design-system/Button';
 import { Card } from '../design-system/Card';
@@ -9,6 +9,7 @@ export type NegotiationReason = 'Cliente frecuente' | 'Volumen' | 'Condición' |
 
 export interface NegotiablePOSItem {
   id: string;
+  variantId?: string | null;
   name: string;
   variantLabel?: string;
   price?: number;
@@ -28,6 +29,7 @@ interface NegotiatePricePanelProps {
   onClose: () => void;
   onNext?: () => void;
   onPrevious?: () => void;
+  onRefreshMarketPrice?: () => Promise<{ marketPrice: number | null; marketPriceClp: number | null; marketCurrency: string | null; marketUpdatedAt: string | null }>;
   presentation?: 'fullscreen' | 'embedded';
 }
 
@@ -52,10 +54,13 @@ export function NegotiatePricePanel({
   onClose,
   onNext,
   onPrevious,
+  onRefreshMarketPrice,
   presentation = 'fullscreen',
 }: NegotiatePricePanelProps) {
   const [priceInput, setPriceInput] = useState(String(Math.round(item.finalPrice ?? item.price ?? item.listPrice)));
   const [reason, setReason] = useState<NegotiationReason | null>(item.reason ?? null);
+  const [refreshingMarket, setRefreshingMarket] = useState(false);
+  const [marketError, setMarketError] = useState('');
   const price = Number(priceInput);
   const validPrice = priceInput.length > 0 && Number.isSafeInteger(price) && price > 0;
   const difference = item.listPrice - price;
@@ -80,6 +85,26 @@ export function NegotiatePricePanel({
 
   const setPrice = (nextPrice: number) => {
     setPriceInput(String(Math.max(1, Math.round(nextPrice))));
+  };
+
+  const refreshMarketPrice = async () => {
+    if (!onRefreshMarketPrice) return;
+    setRefreshingMarket(true);
+    setMarketError('');
+    try {
+      const market = await onRefreshMarketPrice();
+      if (market.marketPriceClp != null) {
+        setPrice(Math.round(market.marketPriceClp));
+      } else if (market.marketCurrency === 'CLP' && market.marketPrice != null) {
+        setPrice(Math.round(market.marketPrice));
+      } else {
+        setMarketError('El proveedor no devolvió un precio convertible a CLP.');
+      }
+    } catch (error) {
+      setMarketError(error instanceof Error ? error.message : 'No se pudo actualizar el precio de mercado.');
+    } finally {
+      setRefreshingMarket(false);
+    }
   };
 
   const apply = () => {
@@ -135,6 +160,19 @@ export function NegotiatePricePanel({
               {item.marketPrice == null ? 'Sin dato de mercado' : `Mercado · ${formatAge(item.marketUpdatedAt)}`}
               {clpMarketPrice != null && item.marketCurrency && item.marketCurrency !== 'CLP' ? ` · convertido desde ${item.marketCurrency}` : ''}
             </p>
+            {onRefreshMarketPrice && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-3 min-h-10 w-full"
+                disabled={refreshingMarket || !item.variantId}
+                onClick={() => void refreshMarketPrice()}
+              >
+                {refreshingMarket ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+                Actualizar mercado
+              </Button>
+            )}
           </Card>
           <Card className="p-4">
             <p className="text-xs text-muted-foreground">Piso</p>
@@ -225,6 +263,8 @@ export function NegotiatePricePanel({
               <span><i className="mr-1 inline-block h-2 w-2 rounded-full bg-primary" />Final</span>
             </div>
           </div>
+
+          {marketError && <p role="alert" className="text-sm text-destructive">{marketError}</p>}
 
           <p className="min-h-5 text-sm text-muted-foreground" aria-live="polite">
             {!validPrice ? 'Ingresa un precio válido.' : difference > 0

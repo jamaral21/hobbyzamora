@@ -541,6 +541,9 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
       customerId,
       paymentMethod,
       amountPaid,
+      checkoutTotal,
+      expectedTotal,
+      preview,
       notes,
       saleType,
       printOnPos,
@@ -702,7 +705,30 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
 
     // Calculate totals (POS typically includes tax in price)
     const tax = 0; // Tax already included in displayed prices
-    const total = subtotal - discount;
+    const calculatedTotal = subtotal - discount;
+    if (preview === true) {
+      return res.json({ total: calculatedTotal });
+    }
+    let total = calculatedTotal;
+    if (checkoutTotal !== undefined || expectedTotal !== undefined) {
+      if ((checkoutTotal !== undefined && (typeof checkoutTotal !== 'number' || !Number.isSafeInteger(checkoutTotal) || checkoutTotal < 1)) ||
+          typeof expectedTotal !== 'number' || !Number.isFinite(expectedTotal) || expectedTotal <= 0) {
+        return res.status(400).json({ error: 'Ingresa un total válido en pesos, mayor o igual a $1.' });
+      }
+      if (Math.abs(calculatedTotal - expectedTotal) > 0.001) {
+        return res.status(409).json({ error: 'El total cambió en el servidor (por ejemplo, por el precio reservado de una preventa). Revisa la venta antes de cobrar.' });
+      }
+      if (checkoutTotal !== undefined && checkoutTotal > calculatedTotal) {
+        return res.status(400).json({ error: 'El total ajustado no puede superar el total de la venta.' });
+      }
+      if (checkoutTotal !== undefined) {
+        discount += calculatedTotal - checkoutTotal;
+        total = checkoutTotal;
+      }
+      if (paymentMethod === 'CASH' && (typeof amountPaid !== 'number' || !Number.isFinite(amountPaid) || amountPaid < total)) {
+        return res.status(400).json({ error: 'El monto recibido es insuficiente para cobrar la venta.' });
+      }
+    }
 
     // --- Getnet C2C card payment: create pending order and send command to POS terminal ---
     if (paymentMethod === 'CARD' && getnetC2CConfigured) {
