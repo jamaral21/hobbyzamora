@@ -677,6 +677,9 @@ router.post('/sale', authenticate, requireRole('ADMIN', 'STAFF'), async (req: Au
       const finalPrice = item.finalPrice === undefined || item.finalPrice === null
         ? itemPrice
         : Number(item.finalPrice);
+      if (product.isPresale && item.finalPrice != null && finalPrice !== itemPrice) {
+        return res.status(400).json({ error: `No se puede modificar el precio unitario reservado de ${product.name}.` });
+      }
       if (!Number.isSafeInteger(finalPrice) || finalPrice <= 0) {
         return res.status(400).json({ error: `Precio final inválido para ${product.name}` });
       }

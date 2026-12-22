@@ -1,4 +1,5 @@
-import { Trash2, Minus, Plus } from 'lucide-react';
+import { useState } from 'react';
+import { Trash2, Minus, Plus, Pencil } from 'lucide-react';
 import { Card } from '../design-system/Card';
 import { Button } from '../design-system/Button';
 
@@ -13,11 +14,13 @@ interface POSCartItem {
   discountPercent?: number;
   finalPrice?: number;
   quantity: number;
+  isPresale?: boolean;
 }
 
 export interface POSCartProps {
   items: POSCartItem[];
   onUpdateQuantity: (id: string, quantity: number) => void;
+  onUpdatePrice?: (id: string, price: number) => void;
   onRemove: (id: string) => void;
   onCheckout: () => void;
   onNegotiate: (id?: string) => void;
@@ -26,7 +29,7 @@ export interface POSCartProps {
   showCheckoutActions?: boolean;
 }
 
-export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onNegotiate, onClear, checkoutLabel = 'Terminar orden', showCheckoutActions = true }: POSCartProps) {
+export function POSCart({ items, onUpdateQuantity, onUpdatePrice, onRemove, onCheckout, onNegotiate, onClear, checkoutLabel = 'Terminar orden', showCheckoutActions = true }: POSCartProps) {
   const total = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const subtotal = items.reduce((sum, item) => sum + (item.originalPrice ?? item.price) * item.quantity, 0);
   const discount = subtotal - total;
@@ -66,7 +69,7 @@ export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onNegot
           items.map((item) => (
             <div
               key={item.id}
-              className="flex items-center gap-3 p-3 bg-secondary/50 rounded-lg group"
+              className="flex flex-wrap items-center gap-3 p-3 bg-secondary/50 rounded-lg group"
             >
               <button
                 type="button"
@@ -83,7 +86,7 @@ export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onNegot
                       ${item.listPrice.toLocaleString('es-CL')} lista
                     </p>
                     <p className="text-xs font-medium text-yellow-400">
-                      ${item.price.toLocaleString('es-CL')} · {item.price < item.listPrice ? 'Negociado −' : 'Negociado +'}{Math.round((Math.abs(item.listPrice - item.price) / item.listPrice) * 100)}%
+                      ${item.price.toLocaleString('es-CL')} · {item.price < item.listPrice ? 'Negociado −' : 'Negociado +'}{item.listPrice > 0 ? Math.round((Math.abs(item.listPrice - item.price) / item.listPrice) * 100) : 0}%
                     </p>
                   </>
                 ) : item.originalPrice != null && item.originalPrice > item.price ? (
@@ -129,6 +132,11 @@ export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onNegot
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
+              {onUpdatePrice && (
+                item.isPresale
+                  ? <p className="w-full text-xs text-muted-foreground">Preventa: se mantiene el precio reservado.</p>
+                  : <POSItemPriceEditor item={item} onUpdatePrice={onUpdatePrice} />
+              )}
             </div>
           ))
         )}
@@ -178,5 +186,61 @@ export function POSCart({ items, onUpdateQuantity, onRemove, onCheckout, onNegot
         )}
       </div>
     </Card>
+  );
+}
+
+function POSItemPriceEditor({ item, onUpdatePrice }: {
+  item: POSCartItem;
+  onUpdatePrice: (id: string, price: number) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(String(item.price));
+  const [error, setError] = useState('');
+
+  const save = (event: React.FormEvent) => {
+    event.preventDefault();
+    const price = Number(value);
+    if (!value.trim() || !Number.isSafeInteger(price) || price < 1) {
+      setError('Ingresa un precio entero mayor o igual a $1.');
+      return;
+    }
+    onUpdatePrice(item.id, price);
+    setEditing(false);
+  };
+
+  if (!editing) {
+    return (
+      <button
+        type="button"
+        className="inline-flex w-full items-center gap-1 text-xs font-medium text-primary hover:underline"
+        aria-label={`Editar precio de ${item.name}${item.variantLabel ? `, ${item.variantLabel}` : ''}`}
+        onClick={() => { setValue(String(item.price)); setError(''); setEditing(true); }}
+      >
+        <Pencil className="h-3 w-3" /> Editar precio unitario
+      </button>
+    );
+  }
+
+  return (
+    <form noValidate onSubmit={save} className="w-full space-y-2 border-t border-border pt-3">
+      <label className="block text-xs font-medium text-foreground" htmlFor={`pos-price-${item.id}`}>
+        Precio unitario para esta venta
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <input
+          id={`pos-price-${item.id}`}
+          type="number"
+          min="1"
+          step="1"
+          value={value}
+          onChange={(event) => { setValue(event.target.value); setError(''); }}
+          className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+        />
+        <Button type="submit" size="sm">Aplicar</Button>
+        <Button type="button" size="sm" variant="outline" onClick={() => setEditing(false)}>Cancelar</Button>
+      </div>
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      <p className="text-xs text-muted-foreground">No modifica el precio del catálogo.</p>
+    </form>
   );
 }

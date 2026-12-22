@@ -611,6 +611,31 @@ router.delete('/:id', authenticate, requireRole('ADMIN'), async (req: AuthReques
   }
 });
 
+router.patch('/:id/total', authenticate, requireRole('ADMIN', 'STAFF'), async (req: AuthRequest, res) => {
+  const { total, expectedTotal } = req.body ?? {};
+  if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 1 ||
+      typeof expectedTotal !== 'number' || !Number.isFinite(expectedTotal) || expectedTotal < 0) {
+    return res.status(400).json({ error: 'Ingresa un total válido en pesos enteros, mayor o igual a $1.' });
+  }
+
+  try {
+    const id = req.params.id as string;
+    const result = await prisma.order.updateMany({
+      where: { id, total: expectedTotal },
+      data: { total },
+    });
+    if (result.count === 0) {
+      const order = await prisma.order.findUnique({ where: { id }, select: { id: true } });
+      if (!order) return res.status(404).json({ error: 'Pedido no encontrado.' });
+      return res.status(409).json({ error: 'El total del pedido cambió. Recarga el pedido antes de volver a intentarlo.' });
+    }
+    return res.json({ total });
+  } catch (error) {
+    console.error('Update order total error:', error);
+    return res.status(500).json({ error: 'No se pudo actualizar el total del pedido.' });
+  }
+});
+
 // Update order status
 router.patch('/:id/status', authenticate, requireRole('ADMIN', 'STAFF'), async (req: AuthRequest, res) => {
   try {

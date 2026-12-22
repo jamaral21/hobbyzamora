@@ -922,6 +922,12 @@ export const ordersAPI = {
 
   getForCustomer: (id: string) => fetchAPI<Order>(`/orders/${id}`, undefined, 'customer'),
 
+  updateTotal: (id: string, total: number, expectedTotal: number) =>
+    fetchAPI<{ total: number }>(`/orders/${id}/total`, {
+      method: 'PATCH',
+      body: JSON.stringify({ total, expectedTotal }),
+    }, 'admin'),
+
   updateTracking: (id: string, data: { trackingNumber: string; shippingCompany: string }) =>
     fetchAPI<Order>(`/orders/${id}/tracking`, {
       method: 'PATCH',

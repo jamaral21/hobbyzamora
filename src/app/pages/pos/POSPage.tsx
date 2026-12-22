@@ -167,6 +167,7 @@ export default function POSPage() {
         marketCurrency: variant?.marketCurrency ?? null,
         marketUpdatedAt: variant?.marketUpdatedAt ?? null,
         discountPercent,
+        isPresale: Boolean(product.isPresale),
         quantity: 1,
         image: variant?.imageUrl || product.images[0],
       });
@@ -224,6 +225,15 @@ export default function POSPage() {
     const item = cartItems.find((cartItem) => cartItem.id === id);
     const safeQuantity = item ? Math.min(quantity, item.stock ?? quantity) : quantity;
     posCart.updateQuantity(id, safeQuantity);
+  };
+
+  const handleUpdatePrice = (id: string, price: number) => {
+    const item = cartItems.find((cartItem) => cartItem.id === id);
+    if (!item || item.isPresale || !Number.isSafeInteger(price) || price < 1) {
+      setScanMessage('No se pudo actualizar el precio de este artículo.');
+      return;
+    }
+    posCart.updatePOSItem(id, { price, finalPrice: price, reason: null });
   };
 
   const handleRemove = (id: string) => {
@@ -697,6 +707,7 @@ export default function POSPage() {
             <POSCart
               items={cartItems}
               onUpdateQuantity={handleUpdateQuantity}
+              onUpdatePrice={handleUpdatePrice}
               onRemove={handleRemove}
               onCheckout={handleCheckout}
               onNegotiate={handleNegotiate}

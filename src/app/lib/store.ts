@@ -189,6 +189,7 @@ export interface POSCartItem {
   marketUpdatedAt?: string | null;
   discountPercent?: number;
   finalPrice?: number;
+  isPresale?: boolean;
   reason?: 'Cliente frecuente' | 'Volumen' | 'Condición' | 'Competencia' | 'Otro' | null;
   quantity: number;
   stock?: number;
@@ -258,6 +259,7 @@ export const usePOSCartStore = create<POSCartState>()(
           listPrice: price,
           floorPrice: 0,
           discountPercent: 0,
+          isPresale: product.isPresale,
           quantity: 1,
           sku: product.sku,
           image: product.images[0],

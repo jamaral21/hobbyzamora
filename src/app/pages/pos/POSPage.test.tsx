@@ -241,6 +241,53 @@ describe('negociación de precios en el POS', () => {
     expect(screen.getByTestId('path').textContent).toBe('/pos');
   });
 
+  it('edita el precio unitario en la selección y lo envía al cotizar y cobrar', async () => {
+    usePOSCartStore.getState().setConventionSale(false);
+    usePOSCartStore.getState().updateQuantity('carta-1', 2);
+    usePOSCartStore.getState().addPOSItem({
+      id: 'otro', productId: 'otro', variantId: null, name: 'Otro artículo', sku: 'OTRO',
+      price: 2000, originalPrice: 2000, listPrice: 2000, floorPrice: 0, quantity: 1,
+    });
+    vi.mocked(posAPI.quoteSale).mockResolvedValue({ total: 16000 });
+    const sale = vi.spyOn(posAPI, 'createSale').mockResolvedValue({ orderNumber: 'POS-1', change: 0 } as Awaited<ReturnType<typeof posAPI.createSale>>);
+    renderPOS('/pos');
+    fireEvent.click(screen.getByRole('button', { name: 'Editar precio de Carta de prueba' }));
+    fireEvent.change(screen.getByLabelText('Precio unitario para esta venta'), { target: { value: '7000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }));
+    expect(usePOSCartStore.getState().items[0]).toMatchObject({ price: 7000, finalPrice: 7000, quantity: 2 });
+    expect(usePOSCartStore.getState().items[1].price).toBe(2000);
+    fireEvent.click(screen.getByRole('button', { name: 'Cobrar' }));
+    await screen.findByLabelText('Total a cobrar (CLP)');
+    expect(posAPI.quoteSale).toHaveBeenCalledWith(expect.objectContaining({
+      items: expect.arrayContaining([expect.objectContaining({ productId: 'carta-1', quantity: 2, finalPrice: 7000 })]),
+    }));
+    fireEvent.click(screen.getByRole('button', { name: /Transferencia \/ Digital/ }));
+    await waitFor(() => expect(sale).toHaveBeenCalledWith(expect.objectContaining({
+      items: expect.arrayContaining([expect.objectContaining({ productId: 'carta-1', quantity: 2, finalPrice: 7000 })]),
+      expectedTotal: 16000,
+    })));
+  });
+
+  it('rechaza precios inválidos y permite subir el precio sin editar preventas', () => {
+    usePOSCartStore.getState().setConventionSale(false);
+    usePOSCartStore.getState().addPOSItem({
+      id: 'preventa', productId: 'preventa', variantId: null, name: 'Preventa',
+      sku: 'PRE', price: 5000, originalPrice: 5000, listPrice: 5000,
+      floorPrice: 0, quantity: 1, isPresale: true,
+    });
+    renderPOS('/pos');
+    expect(screen.queryByRole('button', { name: 'Editar precio de Preventa' })).toBeNull();
+    expect(screen.getByText('Preventa: se mantiene el precio reservado.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Editar precio de Carta de prueba' }));
+    fireEvent.change(screen.getByLabelText('Precio unitario para esta venta'), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }));
+    expect(screen.getByRole('alert').textContent).toContain('mayor o igual a $1');
+    expect(usePOSCartStore.getState().items[0].price).toBe(10000);
+    fireEvent.change(screen.getByLabelText('Precio unitario para esta venta'), { target: { value: '12000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }));
+    expect(usePOSCartStore.getState().items[0]).toMatchObject({ price: 12000, finalPrice: 12000 });
+  });
+
   it('envía el total ajustado y la cotización del servidor al cobrar', async () => {
     vi.mocked(posAPI.quoteSale).mockResolvedValue({ total: 12000 });
     const sale = vi.spyOn(posAPI, 'createSale').mockResolvedValue({ orderNumber: 'POS-1', change: 0 } as Awaited<ReturnType<typeof posAPI.createSale>>);

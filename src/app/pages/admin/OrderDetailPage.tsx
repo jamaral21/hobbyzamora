@@ -14,6 +14,7 @@ import { ordersAPI } from '../../lib/api';
 import type { Order, Payment } from '../../lib/api';
 import { openShippingLabelPrintPreview } from '../../lib/shippingLabelPrint';
 import { formatChileDateTime } from '../../lib/chileDate';
+import { OrderTotalEditor } from '../../components/admin/OrderTotalEditor';
 
 const STATUS_OPTIONS = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'] as const;
 const PAYMENT_METHOD_OPTIONS: Array<{ value: Payment['method']; label: string }> = [
@@ -231,6 +232,7 @@ export default function OrderDetailPage() {
                 <span>Total</span>
                 <span>${order.total.toLocaleString('es-CL', { maximumFractionDigits: 0 })}</span>
               </div>
+              <OrderTotalEditor order={order} onSaved={refetch} />
             </div>
           </Card>
 
