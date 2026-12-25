@@ -540,7 +540,7 @@ export default function POSPage() {
       />
     );
     const negotiationCart = (
-      <div className="min-h-[320px] lg:max-h-[calc(100vh-2.5rem)]">
+      <div className="min-h-[320px] lg:h-[calc(100vh-2.5rem)] lg:min-h-0">
         <POSCart
           items={cartItems}
           onUpdateQuantity={handleUpdateQuantity}
@@ -645,10 +645,10 @@ export default function POSPage() {
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 overflow-hidden">
-        <div className="h-full grid grid-cols-1 lg:grid-cols-3 gap-6 p-6">
+      <div className="min-h-0 flex-1 overflow-y-auto lg:overflow-hidden">
+        <div className="grid min-h-full grid-cols-1 gap-6 p-6 lg:h-full lg:min-h-0 lg:grid-cols-3 lg:grid-rows-[minmax(0,1fr)]">
           {/* Products Section */}
-          <div className="lg:col-span-2 flex flex-col gap-4 min-h-0">
+          <div className="flex h-[min(60vh,40rem)] min-h-0 flex-col gap-4 lg:col-span-2 lg:h-full">
             {/* Search & Controls */}
             <Card>
               <CardContent className="flex gap-3">
@@ -703,7 +703,7 @@ export default function POSPage() {
           </div>
 
           {/* Cart Section */}
-          <div>
+          <div className="h-[min(70vh,40rem)] min-h-[20rem] lg:h-full lg:min-h-0">
             <POSCart
               items={cartItems}
               onUpdateQuantity={handleUpdateQuantity}

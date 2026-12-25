@@ -91,6 +91,7 @@ export interface Order {
   shippingCountry?: string | null;
   notes?: string | null;
   createdAt: string;
+  updatedAt: string;
   subtotal: number;
   tax: number;
   shipping: number;
@@ -926,6 +927,12 @@ export const ordersAPI = {
     fetchAPI<{ total: number }>(`/orders/${id}/total`, {
       method: 'PATCH',
       body: JSON.stringify({ total, expectedTotal }),
+    }, 'admin'),
+
+  updateItemPrice: (id: string, itemId: string, data: { price: number; expectedPrice: number; expectedUpdatedAt: string }) =>
+    fetchAPI<{ total: number }>(`/orders/${id}/items/${itemId}/price`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
     }, 'admin'),
 
   updateTracking: (id: string, data: { trackingNumber: string; shippingCompany: string }) =>

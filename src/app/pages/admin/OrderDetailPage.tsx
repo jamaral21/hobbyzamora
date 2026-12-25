@@ -15,6 +15,7 @@ import type { Order, Payment } from '../../lib/api';
 import { openShippingLabelPrintPreview } from '../../lib/shippingLabelPrint';
 import { formatChileDateTime } from '../../lib/chileDate';
 import { OrderTotalEditor } from '../../components/admin/OrderTotalEditor';
+import { OrderItemPriceEditor } from '../../components/admin/OrderItemPriceEditor';
 
 const STATUS_OPTIONS = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'] as const;
 const PAYMENT_METHOD_OPTIONS: Array<{ value: Payment['method']; label: string }> = [
@@ -156,7 +157,7 @@ export default function OrderDetailPage() {
             </div>
             <div className="divide-y divide-border">
               {order.items.map((item) => (
-                <div key={item.id} className="flex items-center gap-4 py-3">
+                <div key={item.id} className="flex flex-wrap items-center gap-4 py-3">
                   <div className="w-12 h-12 bg-secondary rounded-lg overflow-hidden flex-shrink-0">
                     {(() => {
                       let imgUrl: string | undefined;
@@ -202,6 +203,7 @@ export default function OrderDetailPage() {
                       ${(item.price * item.quantity).toLocaleString('es-CL', { maximumFractionDigits: 0 })}
                     </p>
                   </div>
+                  <OrderItemPriceEditor order={order} item={item} onSaved={refetch} />
                 </div>
               ))}
             </div>

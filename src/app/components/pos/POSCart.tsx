@@ -36,8 +36,8 @@ export function POSCart({ items, onUpdateQuantity, onUpdatePrice, onRemove, onCh
   const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
 
   return (
-    <Card className="h-full flex flex-col">
-      <div className="flex items-center justify-between mb-4">
+    <Card className="h-full min-h-0 flex flex-col">
+      <div className="flex shrink-0 items-center justify-between mb-4">
         <div className="flex items-center gap-2">
           <h2 className="text-lg text-foreground">Venta Actual</h2>
           {itemCount > 0 && (
@@ -56,7 +56,7 @@ export function POSCart({ items, onUpdateQuantity, onUpdatePrice, onRemove, onCh
         )}
       </div>
 
-      <div className="flex-1 overflow-auto space-y-2 mb-4">
+      <div className="min-h-0 flex-1 overflow-y-auto space-y-2 mb-4">
         {items.length === 0 ? (
           <div className="text-center py-16 text-muted-foreground">
             <div className="w-12 h-12 mx-auto mb-3 rounded-full bg-secondary flex items-center justify-center">
@@ -142,7 +142,7 @@ export function POSCart({ items, onUpdateQuantity, onUpdatePrice, onRemove, onCh
         )}
       </div>
 
-      <div className="border-t border-border pt-4 space-y-3">
+      <div className="shrink-0 border-t border-border pt-4 space-y-3">
         {discount !== 0 && (
           <div className="space-y-1.5 text-sm">
             <div className="flex justify-between text-muted-foreground">

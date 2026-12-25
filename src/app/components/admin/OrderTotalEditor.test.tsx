@@ -9,7 +9,7 @@ vi.mock('../../lib/api', () => ({ ordersAPI: api }));
 
 const order: Order = {
   id: 'order-1', orderNumber: 'ORD-1', customerName: 'Cliente', customerEmail: '',
-  createdAt: '2026-01-01', subtotal: 100000, tax: 0, shipping: 0, discount: 45000,
+  createdAt: '2026-01-01', updatedAt: '2026-01-01T00:00:00.000Z', subtotal: 100000, tax: 0, shipping: 0, discount: 45000,
   total: 55000, status: 'PROCESSING', source: 'ONLINE', items: [],
   payments: [{ id: 'payment-1', method: 'TRANSFER', status: 'APPROVED', amount: 55000 }],
 };

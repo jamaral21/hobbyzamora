@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { randomBytes } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../index.js';
 import { authenticate, requireRole, optionalAuth, AuthRequest } from '../middleware/auth.js';
 import {
@@ -608,6 +609,65 @@ router.delete('/:id', authenticate, requireRole('ADMIN'), async (req: AuthReques
   } catch (error) {
     console.error('Delete order error:', error);
     res.status(500).json({ error: 'Failed to delete order' });
+  }
+});
+
+class OrderItemPriceError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+router.patch('/:id/items/:itemId/price', authenticate, requireRole('ADMIN', 'STAFF'), async (req: AuthRequest, res) => {
+  const { price, expectedPrice, expectedUpdatedAt } = req.body ?? {};
+  const updatedAt = typeof expectedUpdatedAt === 'string' ? new Date(expectedUpdatedAt) : null;
+  if (typeof price !== 'number' || !Number.isSafeInteger(price) || price < 1 ||
+      typeof expectedPrice !== 'number' || !Number.isFinite(expectedPrice) || expectedPrice < 0 ||
+      !updatedAt || !Number.isFinite(updatedAt.getTime())) {
+    return res.status(400).json({ error: 'Ingresa un precio entero mayor o igual a $1 y recarga el pedido.' });
+  }
+
+  try {
+    const id = req.params.id as string;
+    const itemId = req.params.itemId as string;
+    const total = await prisma.$transaction(async (tx) => {
+      const order = await tx.order.findUnique({ where: { id }, include: { items: true } });
+      if (!order) throw new OrderItemPriceError(404, 'Pedido no encontrado.');
+      const item = order.items.find((entry) => entry.id === itemId);
+      if (!item) throw new OrderItemPriceError(404, 'Artículo no encontrado en este pedido.');
+      if (order.updatedAt.getTime() !== updatedAt.getTime() || !item.price.equals(expectedPrice)) {
+        throw new OrderItemPriceError(409, 'El pedido cambió. Recárgalo antes de volver a intentarlo.');
+      }
+
+      const subtotal = order.items.reduce(
+        (sum, entry) => sum.plus((entry.id === itemId ? new Prisma.Decimal(price) : entry.price).times(entry.quantity)),
+        new Prisma.Decimal(0),
+      );
+      const nextTotal = subtotal.plus(order.shipping);
+      if (nextTotal.lessThan(1)) throw new OrderItemPriceError(400, 'El total del pedido debe ser al menos $1.');
+      const tax = order.source === 'ONLINE'
+        ? subtotal.times(19).dividedBy(119).toDecimalPlaces(2)
+        : new Prisma.Decimal(0);
+      const updated = await tx.order.updateMany({
+        where: { id, updatedAt },
+        data: { subtotal, discount: 0, tax, total: nextTotal },
+      });
+      if (updated.count !== 1) throw new OrderItemPriceError(409, 'El pedido cambió. Recárgalo antes de volver a intentarlo.');
+      const updatedItem = await tx.orderItem.updateMany({
+        where: { id: itemId, orderId: id, price: expectedPrice, quantity: item.quantity },
+        data: { price, finalPrice: price },
+      });
+      if (updatedItem.count !== 1) throw new OrderItemPriceError(409, 'El artículo cambió. Recarga el pedido antes de volver a intentarlo.');
+      return nextTotal.toNumber();
+    });
+    return res.json({ total });
+  } catch (error) {
+    if (error instanceof OrderItemPriceError) return res.status(error.status).json({ error: error.message });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+      return res.status(409).json({ error: 'El pedido cambió. Recárgalo antes de volver a intentarlo.' });
+    }
+    console.error('Update order item price error:', error);
+    return res.status(500).json({ error: 'No se pudo actualizar el precio del artículo.' });
   }
 });
 
